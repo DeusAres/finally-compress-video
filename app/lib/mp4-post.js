@@ -1,6 +1,6 @@
 // Post-processing of the MP4 produced by Mediabunny (fastStart:false => moov AFTER mdat, so growing/shrinking
 // boxes inside moov never moves mdat and chunk offsets (stco/co64) stay valid).
-import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak } from './dovi.js?v=0.39.3';
+import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.39.4';
 
 const fourccBytes = (s) => [s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)];
 function concat(parts) {
@@ -71,6 +71,33 @@ export function insertIntoVideoSampleEntry(moovBytes, boxBytesDv) {
           const k2 = kids.filter((k) => k.type !== 'dvcC' && k.type !== 'dvvC');
           const i = k2.findIndex((k) => k.type === 'hvcC');
           k2.splice(i + 1, 0, { type: dvType, bytes: boxBytesDv });
+          return k2;
+        }) };
+      });
+    }));
+}
+
+/** v0.39.4: bytes of the boxes `types` (e.g. HDR10 'mdcv'/'clli') in the first hvc1/hev1 sample entry of the video trak; [] if none. */
+export function videoEntryBoxes(moov, types = ['mdcv', 'clli']) {
+  const stsd = findBox(moov, ['moov', videoTrak, 'mdia', 'minf', 'stbl', 'stsd']); if (!stsd) return [];
+  const e = parseBoxes(moov, stsd.start + stsd.hdr + 8, stsd.end)[0];
+  if (!e || !['hvc1', 'hev1'].includes(e.type)) return [];
+  return childBoxes(moov, e).filter((b) => types.includes(b.type)).map((b) => moov.slice(b.start, b.end));
+}
+/** v0.39.4: put `boxes` (full box bytes) in the video sample entry, replacing boxes of the same type; new ones go after colr (else last). */
+export function insertVideoEntryBoxes(moovBytes, boxes) {
+  assertMoov(moovBytes); if (!boxes?.length) return moovBytes;
+  const add = boxes.map((b) => ({ type: String.fromCharCode(...b.subarray(4, 8)), bytes: b }));
+  return editAt(moovBytes, ['moov', videoTrak, 'mdia', 'minf', 'stbl', 'stsd'], (stsd) =>
+    rebuild(stsd, (entries) => {
+      let done = false;
+      return entries.map((e) => {
+        if (done || !['hvc1', 'hev1'].includes(e.type)) return e;
+        done = true;
+        return { type: e.type, bytes: rebuild(e.bytes, (kids) => {
+          const k2 = kids.filter((k) => !add.some((a) => a.type === k.type));
+          const i = k2.findIndex((k) => k.type === 'colr');
+          k2.splice(i >= 0 ? i + 1 : k2.length, 0, ...add);
           return k2;
         }) };
       });
@@ -348,11 +375,12 @@ export function sourceFtypPatch(srcHead, outHead) {
 /**
  * The whole final-moov edit of the app (index.html) in one place, also used by the tests:
  * source metadata (moov/meta + video trak meta) -> dvcC/dvvC in hvc1 -> UTF-8 strings in moov/meta ->
- * (quickTime) alignToQuickTime. Returns {moov, changes}.
+ * entryBoxes (mdcv/clli) in hvc1 -> (quickTime) alignToQuickTime. Returns {moov, changes}.
  */
-export function finishMoov(srcMoov, moov, { dvBox = null, strings = {}, quickTime = false, audioCopied = false } = {}) {
+export function finishMoov(srcMoov, moov, { dvBox = null, entryBoxes = [], strings = {}, quickTime = false, audioCopied = false } = {}) {
   let x = srcMoov ? copySourceMetadata(srcMoov, moov) : moov;
   if (dvBox) x = insertIntoVideoSampleEntry(x, dvBox);
+  if (entryBoxes.length) x = insertVideoEntryBoxes(x, entryBoxes); // v0.39.4: mdcv/clli HDR10 della sorgente (uscita PQ)
   for (const [k, v] of Object.entries(strings)) x = setMetaString(x, k, v);
   let changes = [];
   if (quickTime && srcMoov) ({ moov: x, changes } = alignToQuickTime(srcMoov, x, { audioCopied }));

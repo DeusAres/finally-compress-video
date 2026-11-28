@@ -4,10 +4,14 @@
 // frame del decoder FUORI ORDINE (135/271) → riordino per pts sorgente prima dell'encoder (causa degli scatti); compute + mapAsync con
 // 4 frame in volo: 250 fps, gpu 1.8 ms, collo di bottiglia l'encoder. A 8 bit la scalatura su GPU è lecita (in HDR no: research/14).
 // Interfaccia come parallelFrames (frames.js): async iterable di VideoFrame per un intervallo di frame [{ts, dur}] in µs, in ordine.
-import { interruptError } from './frames.js?v=0.39.3';
+import { interruptError } from './frames.js?v=0.39.4';
+import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.39.4';
+export { CS709, CSHLG };
 
-export const SDR = { inFlight: 4, decodeAhead: 8, r0: 1.25, minWin: 30, hlgPeakNits: 1000, tolUs: 500 };
-export const CS709 = { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false };
+// pqWhiteNits (v0.39.4): bianco di riferimento PQ = 100 % SDR. 100 nit come la convenzione EDR di Apple (PQ 100 nit = bianco SDR) e come
+// le registrazioni dello schermo iPhone (bianco dell'interfaccia ≈ 90–100 nit): tools/lab/sdr_pq_lab.py, ΔE2000 1.3 da ffmpeg npl=100
+// (con 203 nit di BT.2408 l'interfaccia esce grigia: luma media 68 contro 83).
+export const SDR = { inFlight: 4, decodeAhead: 8, r0: 1.25, minWin: 30, hlgPeakNits: 1000, pqPeakNits: 1000, pqWhiteNits: 100, tolUs: 500 };
 export const VUI709 = { primaries: 1, transfer: 1, matrix: 1, fullRange: false };
 
 // ---------- logica pura (test in Node: app/lib/sdrpath.test.mjs) ----------
@@ -53,7 +57,7 @@ export async function pickSdrCodec(w, h, framerate = 30) {
 // segnale, poi tone mapping per presa e media nel dominio BT.709. A rapporto intero (2160→1080) le prese cadono sui centri dei texel:
 // media 2×2 esatta. Costo ≈ un tone mapping per pixel SORGENTE (come la conversione 1:1 della sorgente). Senza scalatura: textureLoad
 // diretto (percorso validato su iPhone). stride = larghezza arrotondata a 4 (NV12 a parole di 4 byte; le colonne in più sono ignorate).
-const WGSL = `struct U{src:vec2f,dst:vec2f,tm:f32,lw:f32,taps:f32,stride:f32,mat:f32};
+const WGSL = `struct U{src:vec2f,dst:vec2f,tm:f32,lw:f32,taps:f32,stride:f32,mat:f32,pw:f32};
 @group(0)@binding(0) var t:texture_external;@group(0)@binding(1) var<uniform> u:U;@group(0)@binding(2) var<storage,read_write> ob:array<u32>;
 @group(0)@binding(3) var sp:sampler;
 fn ld(p:vec2i)->vec3f{return textureLoad(t,p).rgb;}
@@ -62,8 +66,24 @@ fn sm(uv:vec2f)->vec3f{return textureSampleBaseClampToEdge(t,sp,uv).rgb;}
 fn lutf(c:vec3f)->vec3f{return textureSampleLevel(lt,sp,clamp(c,vec3f(0),vec3f(1))*(32.0/33.0)+vec3f(0.5/33.0),0.0).rgb;}
 fn hb(x:f32)->f32{return ((x*(0.15*x+0.05)+0.004)/(x*(0.15*x+0.5)+0.06))-0.02/0.3;}
 fn hlgi(e:vec3f)->vec3f{let a=0.17883277;let b=0.28466892;let c=0.55991073;let x=clamp(e,vec3f(0),vec3f(1));return select((exp((x-c)/a)+b)/12.0,x*x/3.0,x<=vec3f(0.5));}
+const m1=0.1593017578125;const m2=78.84375;const c1=0.8359375;const c2=18.8515625;const c3=18.6875;const GT=0.8;
+fn pq(n:f32)->f32{let y=pow(max(n/10000.0,0.0),m1);return pow((c1+c2*y)/(1.0+c3*y),m2);}
+fn pqi(e:f32)->f32{let x=pow(clamp(e,0.0,1.0),1.0/m2);return 10000.0*pow(max(x-c1,0.0)/(c2-c3*x),1.0/m1);}
+fn pqe(e:vec3f)->vec3f{return vec3f(pqi(e.r),pqi(e.g),pqi(e.b));}
+fn eetf(n:f32)->f32{let mi=pq(u.lw);let e1=pq(n)/mi;let ml=pq(u.pw)/mi;let ks=1.5*ml-0.5;var e2=e1;
+ if(e1>ks){let a=min((e1-ks)/(1.0-ks),1.0);let a2=a*a;let a3=a2*a;e2=(2.0*a3-3.0*a2+1.0)*ks+(a3-2.0*a2+a)*(1.0-ks)+(-2.0*a3+3.0*a2)*ml;}
+ return pqi(min(e2,ml)*mi);}
+fn gam(l:vec3f)->vec3f{let y=clamp(dot(l,vec3f(0.2126,0.7152,0.0722)),0.0,1.0);let c=l-vec3f(y);
+ let lim=select(select(vec3f(1e9),(1.0-y)/max(c,vec3f(1e-9)),c>vec3f(0)),y/max(-c,vec3f(1e-9)),c<vec3f(0));
+ let s=1.0/max(min(lim.x,min(lim.y,lim.z)),1e-9);var f=1.0;if(s>GT){f=(GT+(s-GT)/(1.0+(s-GT)/(1.0-GT)))/s;}
+ return clamp(vec3f(y)+c*f,vec3f(0),vec3f(1));}
+fn pqsdr(c:vec3f)->vec3f{let d=pqe(c);
+ let l=max(vec3f(dot(vec3f(1.6605,-0.5876,-0.0728),d),dot(vec3f(-0.1246,1.1329,-0.0083),d),dot(vec3f(-0.0182,-0.1006,1.1187),d)),vec3f(0));
+ let sg=max(max(l.r,l.g),max(l.b,1e-6));let o=min(eetf(sg)/u.pw,1.0);
+ return pow(gam(l*(o/sg)),vec3f(1.0/2.4));}
 fn sdr(c:vec3f)->vec3f{
  if(u.tm<0.5){return c;}
+ if(u.tm>3.5){return pqsdr(c);}
  if(u.tm>2.5){return lutf(c);}
  let sc=hlgi(c);let ys=dot(sc,vec3f(0.2627,0.678,0.0593));
  let d=u.lw*pow(max(ys,1e-6),0.2)*sc;
@@ -154,18 +174,27 @@ function srcEntry(g, f, tmp, note) {
  */
 // hlg: LUT Apple (ripiego Hable) → BT.709 (modalità 'sdr'); keep2020 (modalità 'hdr8'): nessuna conversione, i valori HLG sono solo scalati e
 // riscritti in Y'CbCr con la matrice BT.2020 (la stessa con cui la texture esterna li ha letti), uscita colorSpace HLG.
-export const CSHLG = { primaries: 'bt2020', transfer: 'hlg', matrix: 'bt2020-ncl', fullRange: false };
 export const VUIHLG = { primaries: 9, transfer: 18, matrix: 9, fullRange: false };
-export async function createNv12Converter({ sw, sh, dw, dh, hlg, keep2020 = false, depth = SDR.inFlight, note = () => {}, log = () => {}, lut = true }) {
+/**
+ * v0.39.4 scelta dello shader (u.tm): tone 'hlg' → 3 (LUT Apple) o 2 (Hable, LUT assente); 'pq' → 4 (EOTF ST 2084 → BT.2020→709 →
+ * EETF BT.2390 su max-RGB verso il bianco SDR.pqWhiteNits → gamut morbido → inversa BT.1886 γ 2.4); null → 0 (nessuna conversione).
+ */
+export const sdrTm = (tone, lutOk = true) => (tone === 'pq' ? 4 : tone === 'hlg' ? (lutOk ? 3 : 2) : 0);
+/** Uniform dello shader (12 float): src, dst, tm, lw (picco HLG o PQ della sorgente), taps, stride, mat (1 = BT.2020), pw (bianco PQ). */
+export const sdrUniform = ({ sw, sh, dw, dh, tm, taps, stride, mat2020, pqPeak = SDR.pqPeakNits }) =>
+  new Float32Array([sw, sh, dw, dh, tm, tm === 4 ? pqPeak : SDR.hlgPeakNits, taps, stride, mat2020 ? 1 : 0, SDR.pqWhiteNits, 0, 0]);
+// tone: 'hlg' | 'pq' | null (v0.39.4; senza: hlg && !keep2020 → 'hlg', come prima); outCs/mat2020: colore dell'uscita (colorinfo.js colorPlan).
+export async function createNv12Converter({ sw, sh, dw, dh, hlg, keep2020 = false, tone = hlg && !keep2020 ? 'hlg' : null, mat2020 = keep2020, outCs = null, pqPeak = SDR.pqPeakNits, depth = SDR.inFlight, note = () => {}, log = () => {}, lut = true }) {
   if (dw % 2 || dh % 2) throw new Error(`SDR: uscita ${dw}×${dh} con lato dispari`);
   if (dw > sw || dh > sh) throw new Error(`SDR: ${sw}×${sh} → ${dw}×${dh} ingrandirebbe`);
-  const g = await gpu(), tone = hlg && !keep2020;
-  const lt = await g.lutTex(tone && lut); // sempre una texture 3D (binding 4): 1³ se non serve
-  if (tone) { if (lt.ok) log(`SDR: conversione Apple (LUT ${LUT.n}³)`); else log(`SDR: LUT non disponibile, uso Hable${lt.err ? ` (${lt.err})` : ''}`, 'warn'); }
+  const g = await gpu();
+  const lt = await g.lutTex(tone === 'hlg' && lut); // sempre una texture 3D (binding 4): 1³ se non serve
+  if (tone === 'hlg') { if (lt.ok) log(`SDR: conversione Apple (LUT ${LUT.n}³)`); else log(`SDR: LUT non disponibile, uso Hable${lt.err ? ` (${lt.err})` : ''}`, 'warn'); }
+  if (tone === 'pq') log(`SDR: PQ → EOTF ST 2084 → EETF BT.2390 (picco ${pqPeak} nit → bianco ${SDR.pqWhiteNits} nit = 100 %) → BT.709 con gamut morbido`);
   const S = nv12Stride(dw), size = S * dh * 3 / 2, taps = scaleTaps(sw, sh, dw, dh);
   const ub = g.dev.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  g.dev.queue.writeBuffer(ub, 0, new Float32Array([sw, sh, dw, dh, tone ? (lt.ok ? 3 : 2) : 0, SDR.hlgPeakNits, taps, S, keep2020 ? 1 : 0, 0, 0, 0]));
-  const outCs = keep2020 ? CSHLG : CS709;
+  g.dev.queue.writeBuffer(ub, 0, sdrUniform({ sw, sh, dw, dh, tm: sdrTm(tone, lt.ok), taps, stride: S, mat2020, pqPeak }));
+  outCs ||= keep2020 ? CSHLG : CS709;
   const sb = g.dev.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }); // unico: la coda GPU è seriale
   const slots = Array.from({ length: depth }, () => ({ mb: g.dev.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: Promise.resolve() }));
   let n = 0;
@@ -314,11 +343,13 @@ export function srcFailLine({ e, st, config, info, extra = '' }) {
  * diag(): testo aggiunto alla riga del primo fallimento (index.html: VideoDecoder aperti da mediadiag); Decoder: iniettabile nei test.
  */
 // tonemap: true = modalità 'sdr' (Hable → BT.709); false = 'hdr8' (HLG così com'è; GPU solo se si scala).
-export async function openSdrSource({ MB, track, log = () => {}, tonemap = true, diag = () => '', Decoder = globalThis.VideoDecoder }) {
+// plan (v0.39.4, colorinfo.js colorPlan): tone ('hlg'|'pq'|null), cs (colore dell'uscita), mat2020; pqPeak = picco PQ (mdcv/clli).
+export async function openSdrSource({ MB, track, log = () => {}, tonemap = true, plan = null, pqPeak = SDR.pqPeakNits, diag = () => '', Decoder = globalThis.VideoDecoder }) {
   const config = await track.getDecoderConfig(); if (!config) throw new Error('SDR: codec non decodificabile (decoder config assente)');
-  let transfer = null; try { transfer = (await track.getColorSpace())?.transfer || null; } catch {}
-  const hlg = transfer === 'hlg';
-  if (transfer === 'pq') log('SDR: sorgente PQ, tone mapping non previsto (solo HLG): colori non convertiti', 'warn');
+  let srcCs = null; try { srcCs = await track.getColorSpace(); } catch {}
+  const transfer = srcCs?.transfer || null, hlg = transfer === 'hlg', kind = classifyColor(srcCs).kind;
+  const tone = plan ? plan.tone : tonemap && (kind === 'hlg' || kind === 'pq') ? kind : null;
+  const mat2020 = plan ? plan.mat2020 : !tonemap, outCs = () => plan?.cs || (tonemap ? CS709 : CSHLG); // letto all'apertura del convertitore (HDR8: dipende dalla scalatura)
   const sink = new MB.EncodedPacketSink(track);
   const notes = [], note = (t) => { notes.push(t); log('GPU: ' + t, 'warn'); };
   const ORDER = srcStartOrder(config.codec); let startK = 0, failSaid = false; const said = new Set(); // strategia d'avvio memorizzata per il job (SRC_START)
@@ -347,7 +378,7 @@ export async function openSdrSource({ MB, track, log = () => {}, tonemap = true,
   }
   let width = 0, height = 0, gpuPath = 'nessuno (frame diretti)', format = '';
   await firstFrame((f) => { width = f.displayWidth; height = f.displayHeight; format = f.format; });
-  log(`decoder ${config.codec} → frame ${format} ${width}×${height}, colore ${transfer || '?'} → ${tonemap ? (hlg ? 'LUT Apple (HLG → BT.709)' : 'nessun tone mapping') : 'HLG invariato (nessuna conversione)'}`);
+  log(`decoder ${config.codec} → frame ${format} ${width}×${height}, colore ${transfer || '?'} → ${tone === 'hlg' ? 'LUT Apple (HLG → BT.709)' : tone === 'pq' ? 'PQ → SDR (EETF BT.2390 → BT.709)' : tonemap ? 'nessun tone mapping (sorgente già SDR o sconosciuta)' : `${transfer || 'HLG'} invariato (nessuna conversione)`}`);
   /** Prova il percorso GPU sul primo frame (un import fallito può invalidare il device: se ne crea uno nuovo). */
   async function probeGpu() {
     await firstFrame(async (f) => {
@@ -358,14 +389,14 @@ export async function openSdrSource({ MB, track, log = () => {}, tonemap = true,
     log(`GPU: ${gpuPath}`);
   }
   return {
-    width, height, hlg, transfer, config, notes, get gpuPath() { return gpuPath; },
+    width, height, hlg, transfer, tone, config, notes, get gpuPath() { return gpuPath; },
     /** VideoFrame NV12 BT.709 per `list` ([{ts, dur}] µs, ordine di presentazione), uscita out.width×out.height. */
     async *frames(list, stats = null, signal = null, out = {}) {
       if (!list.length) return;
       const T = stats || {}; T.gpu ??= 0; T.gpuN ??= 0;
       const dw = out.width || width, dh = out.height || height, direct = !tonemap && dw === width && dh === height;
       if (!direct && gpuPath.startsWith('nessuno')) await probeGpu();
-      const conv = direct ? createDirectConverter() : await createNv12Converter({ sw: width, sh: height, dw, dh, hlg, keep2020: !tonemap, note, log });
+      const conv = direct ? createDirectConverter() : await createNv12Converter({ sw: width, sh: height, dw, dh, hlg, keep2020: !tonemap, tone, mat2020, outCs: outCs(), pqPeak, note, log });
       // v0.39.1: errore prima del primo frame → strategia d'avvio successiva (SRC_START), la prima riuscita resta per il job
       try {
         for (let k = startK; ; k++) {

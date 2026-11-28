@@ -11,18 +11,22 @@ import { fileURLToPath } from 'node:url';
 import { playwright, startServer } from './probe_kit.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const tmp = mkdtempSync(join(tmpdir(), 'fcv-sdr-')), clip = join(tmp, 'clip_avc.mov');
+const tmp = mkdtempSync(join(tmpdir(), 'fcv-sdr-')), clip = join(tmp, 'clip_avc.mov'), clipPq = join(tmp, 'clip_pq.mov');
 execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=7', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=7',
   '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bf', '2', '-g', '30', '-preset', 'veryfast', '-crf', '2', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'aac', '-shortest', clip]);
+// v0.39.4: stessa clip etichettata PQ BT.2020 (colr nclx 9/16/9) come le registrazioni dello schermo iPhone → shader PQ (u.tm 4) e VUI della sorgente
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', clip, '-c', 'copy', '-bsf:v', 'h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', clipPq]);
 const server = await startServer(REPO);
 const browser = await playwright().chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader'] });
-const SCEN = [{ mode: 'sdr', res: 'orig', tag: '_SDR_' }, { mode: 'sdr', res: 480, tag: '_SDR_480p_' }, { mode: 'hdr8', res: 'orig', tag: '_HDR8_' }, { mode: 'hdr8', res: 540, tag: '_HDR8_540p_' }];
+// v0.39.4: HDR8 di una sorgente SDR → «_8bit» (colore della sorgente); sorgente PQ → SDR con lo shader PQ, HDR8 etichettato PQ
+const SCEN = [{ mode: 'sdr', res: 'orig', tag: '_SDR_' }, { mode: 'sdr', res: 480, tag: '_SDR_480p_' }, { mode: 'hdr8', res: 'orig', tag: '_8bit_' }, { mode: 'hdr8', res: 540, tag: '_8bit_540p_' },
+  { mode: 'sdr', res: 480, tag: '_SDR_480p_', src: clipPq, logRe: /PQ → EOTF ST 2084/ }, { mode: 'hdr8', res: 540, tag: '_HDR8_PQ_540p_', src: clipPq, logRe: /colore sorgente: PQ/ }];
 let fail = 0;
 for (const sc of SCEN) {
   const page = await (await browser.newContext()).newPage(), errors = [];
   page.on('pageerror', (e) => errors.push(e.message)); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(server.base); await page.waitForSelector('[data-ref="go"]');
-  await page.setInputFiles('[data-ref="input"]', clip);
+  await page.setInputFiles('[data-ref="input"]', sc.src || clip);
   await page.waitForFunction(() => document.querySelector('[data-ref="go"]')?.disabled === false, null, { timeout: 30000 }); // v0.39: fDur non c'è più
   await page.evaluate(({ mode, res }) => {
     const set = (sel, v) => { const e = document.querySelector(sel); if (!e) return false; e.checked = v; e.dispatchEvent(new Event('change', { bubbles: true })); return true; };
@@ -37,9 +41,9 @@ for (const sc of SCEN) {
   await page.waitForFunction(() => ['done', 'error'].includes(document.querySelector('#app').dataset.stage) && document.querySelector('#app').dataset.busy === 'false', null, { timeout: 300000 }).catch(() => {});
   const stage = await page.$eval('#app', (r) => r.dataset.stage), log = await page.evaluate(() => [...document.querySelectorAll('[data-ref="log"] div')].map((d) => d.textContent).join('\n'));
   const file = (log.match(/file: (\S+)/) || [])[1] || '', pick = (re) => (log.match(re) || [])[0] || '';
-  const ok = stage === 'done' && !errors.length && file.includes(sc.tag);
-  console.log(`${ok ? 'OK ' : 'KO '} ${sc.mode} res ${sc.res}: stage ${stage}, ${((Date.now() - t0) / 1000).toFixed(1)} s, ${file}`);
-  for (const re of [/(SDR|HDR8): \d+ frame all'encoder[^\n]*/, /riduzione (SDR|HDR8): [^\n]*/, /encoder (SDR|HDR8): [^\n]*/, /segmento \d+: reale[^\n]*/, /prove per scena completate[^\n]*/, /prove: bitrate medio[^\n]*/, /già leggero[^\n]*/, /luma[^\n]*autotest[^\n]*|autotest[^\n]*/, /COMPRESSIONE[^\n]*/]) { const l = pick(re); if (l) console.log('     ' + l.slice(0, 220)); }
+  const ok = stage === 'done' && !errors.length && file.includes(sc.tag) && (!sc.logRe || sc.logRe.test(log));
+  console.log(`${ok ? 'OK ' : 'KO '} ${sc.mode}${sc.src ? ' PQ' : ''} res ${sc.res}: stage ${stage}, ${((Date.now() - t0) / 1000).toFixed(1)} s, ${file}`);
+  for (const re of [/(SDR|HDR8): \d+ frame all'encoder[^\n]*/, /riduzione (SDR|HDR8): [^\n]*/, /encoder (SDR|HDR8): [^\n]*/, /segmento \d+: reale[^\n]*/, /prove per scena completate[^\n]*/, /prove: bitrate medio[^\n]*/, /già leggero[^\n]*/, /luma[^\n]*autotest[^\n]*|autotest[^\n]*/, /COMPRESSIONE[^\n]*/, /colore sorgente[^\n]*/, /SDR: PQ[^\n]*/]) { const l = pick(re); if (l) console.log('     ' + l.slice(0, 220)); }
   if (!ok) { fail++; console.log('     errori JS:', errors, '\n' + log.split('\n').slice(-25).join('\n')); }
   await page.context().close();
 }
