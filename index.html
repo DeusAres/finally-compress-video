@@ -190,19 +190,10 @@ document.addEventListener('change', (e) => { if (e.target?.closest?.('.fcv-step-
 (async () => {
   await ledger.load(); ledger.settle(); // registro dello spazio (storage.js): nessun processo è più «in uso» dopo un riavvio
   let killed = false; try { if (localStorage.getItem('jobRunning')) { localStorage.removeItem('jobRunning'); killed = true; } } catch {}
-  try { await restoreSavedQueue(killed); } catch (e) { log('coda: ripristino fallito (' + (e?.message || e) + ')', 'warn'); }
+  try { await discardSavedQueue(); } catch (e) { log('coda: pulizia all\'avvio fallita (' + (e?.message || e) + ')', 'warn'); }
   const n = await cleanOpfs(opfsKeep()); if (n) console.log('OPFS: rimossi', n, 'file vecchi');
-  const pj = await peekJob();
-  if (Q) { await annotateResume(pj); renderQueue(); }
-  else if (pj && pj.done > 0 && pj.manifest.app === VER) { // v0.38.5: export interrotto di un video singolo → voce della coda da riselezionare, che riprende dai segmenti
-    const m = `${killed ? 'La sessione precedente è stata interrotta (app chiusa in background o memoria esaurita). ' : ''}C'è un export interrotto di «${pj.manifest.file.name}» (${pj.done}/${pj.total} segmenti pronti): è in coda, riseleziona lo stesso video con «Riseleziona i video» per riprenderlo da dove era rimasto.`;
-    Q = newQueue({ app: VER, settings: pj.manifest.settings }); const { added } = addItems(Q, [pj.manifest.file]); added[0].interrupted = true;
-    ui.setQueueMode(true); ui.applySettings(pj.manifest.settings); await annotateResume(pj);
-    qMsg = { text: m, kind: 'warn' }; log(m, 'warn'); saveQ(); renderQueue();
-  } else {
-    if (pj) await discardJob();
-    if (killed) { const m = 'La sessione precedente è stata interrotta (probabile memoria esaurita o app chiusa in background). Riprova tenendo l\'app in primo piano e lo schermo acceso; per video molto lunghi scegli un bitrate più basso.'; notice(m, 'bad'); log(m); }
-  }
+  try { if (await peekJob()) await discardJob(); } catch {} // v0.39.3: nessuna ripresa dopo una ricarica
+  if (killed) { const m = 'La sessione precedente è stata interrotta (probabile memoria esaurita o app chiusa in background). Riprova tenendo l\'app in primo piano e lo schermo acceso; per video molto lunghi scegli un bitrate più basso.'; notice(m, 'bad'); log(m); }
   try { await navigator.storage?.persist?.(); } catch {}
 })();
 
@@ -967,17 +958,11 @@ async function opfsOutFile(opfsName, outName) {
   const f = await (await (await navigator.storage.getDirectory()).getFileHandle(opfsName)).getFile(), mime = /\.mp4$/i.test(outName) ? 'video/mp4' : 'video/quicktime';
   return f.type === mime && f.name === outName ? f : new File([f], outName, { type: mime });
 }
-// Ripresa dopo una ricarica: risultati ancora in OPFS → salvabili; voci senza File → da riselezionare (nome + peso + data).
-async function restoreSavedQueue(killed) {
+// v0.39.3: alla riapertura la coda salvata NON si ripristina (i video andrebbero riselezionati): manifest svuotato, risultati non salvati rimossi da OPFS e registro.
+async function discardSavedQueue() {
   const saved = await loadQueue(); if (!saved) return;
-  const names = await opfsRootNames();
-  Q = restoreQueue(saved, { resultExists: (it) => !!it.result?.opfsName && names.has(it.result.opfsName) });
-  if (!Q || !Q.items.length) { Q = null; saveQueue(null); return; }
-  for (const it of readyToSave(Q)) { try { qOuts.set(it.id, await opfsOutFile(it.result.opfsName, it.result.outName)); } catch { it.status = ST.WAIT; it.lost = true; delete it.result; } }
-  ui.setQueueMode(true); if (Q.settings) ui.applySettings(Q.settings);
-  const ready = readyToSave(Q).length, miss = Q.items.filter(needsFile).length, intr = Q.items.some((it) => it.interrupted), lost = Q.items.filter((it) => it.lost).length;
-  const m = `${killed ? 'La sessione precedente è stata interrotta (app chiusa in background o memoria esaurita). ' : ''}Coda ripristinata (${Q.items.length} video).${ready ? ` ${ready} ${ready === 1 ? 'video compresso è pronto' : 'video compressi sono pronti'} da salvare.` : ''}${miss ? ` Riseleziona ${miss === 1 ? 'il video da comprimere' : `i ${miss} video da comprimere`} con «Riseleziona i video» (stessi file: si riconoscono da nome, peso e data)${intr ? '; quello interrotto riprende dai segmenti già pronti' : ''}.` : ''}${lost ? ` ${lost} risultati non più presenti sul telefono: quei video vanno ricompressi.` : ''}`;
-  qMsg = { text: m, kind: 'warn' }; log(m, 'warn'); saveQ();
+  for (const it of saved.items || []) if (it.result?.opfsName) { try { await (await navigator.storage.getDirectory()).removeEntry(it.result.opfsName); } catch {} ledger.drop('opfs', it.result.opfsName); }
+  await saveQueue(null);
 }
 // Voce interrotta con segmenti in OPFS (jobs/current) → «riprende dal segmento x/y» nella lista.
 async function annotateResume(pj) {
@@ -1181,7 +1166,7 @@ async function runQueueItem(it) {
       it.result = { outName: r.fileName, opfsName: outOpfsName, inMB: r.inMB, outMB: r.outMB, pct: r.savedPct, timeS, predMB: pred.mb, predS: pred.s, sceneBr: r.sceneBr };
       qOuts.set(it.id, outFile);
     }
-    outFile = null; outName = ''; qFiles.delete(it.id); // v0.37.2: niente riferimenti al File sorgente a voce finita
+    outFile = null; outName = ''; // v0.39.3: il File sorgente resta (solo riferimento su disco) finché la voce è rimossa/coda svuotata: «Rifai» riparte subito
     ui.queueItemDone(it.id, it.result, it.info);
     log(r.kept ? `✓ ${r.note} (${r.inMB.toFixed(1)} MB) in ${fmtT(timeS)}` : `✓ fatto: ${r.inMB.toFixed(1)} → ${r.outMB.toFixed(1)} MB (${fmtPct(r.savedPct)}) in ${fmtT(timeS)}${pred.mb ? ` · previsto ${pred.mb.toFixed(1)} MB, ${fmtT(pred.s)}` : ''}`, 'summary');
   } catch (e) {

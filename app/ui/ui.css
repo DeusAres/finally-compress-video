@@ -20,8 +20,9 @@
 @media (max-width: 430px) {
   .fcv-head { gap: var(--sp-1); }
   .fcv-logo { width: 40px; height: 28px; }
-  .fcv-head h1 { font-size: clamp(14px, 5.2vw, 22px); }
-  .fcv-ver, .fcv-safari { padding-inline: 6px; }
+  .fcv-head h1 { font-size: clamp(12px, 4.3vw, 22px); }
+  .fcv-ver, .fcv-safari { padding-inline: 4px; }
+  .fcv-ver { font-size: var(--fs-sm, 12px); }
 }
 .fcv-cursor { display: inline-block; width: .5em; height: .14em; background: var(--accent); vertical-align: baseline; margin-left: 2px; }
 .fcv-ver, .fcv-safari { flex: none; cursor: pointer; font-family: var(--font-mono); color: var(--text); border: 0; min-height: 32px; padding: 2px var(--sp-2); font-size: var(--fs-md); }

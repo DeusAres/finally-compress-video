@@ -67,9 +67,8 @@ if (ONLY.includes('ripresa')) for (let i = 1; i <= Math.min(N, 3); i++) { // rip
   await go();
   await page.waitForFunction(() => [...document.querySelectorAll('[data-ref="log"] div')].some((d) => /segmento 1\/\d+ salvato/.test(d.textContent)), null, { timeout: 60000 });
   await page.reload(); await page.waitForSelector('[data-ref="go"]'); await page.waitForTimeout(500);
-  const offer = await page.$eval('[data-ref="qRelinkBox"]', (b) => !b.hidden) && /riprende/.test(await page.$eval('[data-ref="qList"]', (e) => e.textContent)); // v0.38.5: l'offerta è la voce in coda
-  if (offer) { await page.setInputFiles('[data-ref="qRelink"]', files[0]); await page.waitForTimeout(500); await go(); await waitStage(['done', 'error']); }
-  await rec('ripresa', i, `${offer ? 'offerta ripresa → ' + (await stage()) : 'NESSUNA offerta di ripresa'} · ${(await logTail()).match(/RIPRESA[^|]*/)?.[0] || ''}`.slice(0, 160));
+  const offer = !(await page.$eval('[data-ref="qRelinkBox"]', (b) => b.hidden)) || (await page.$$('.fcv-q-item')).length > 0; // v0.39.3: nessuna offerta attesa
+  await rec('ripresa', i, `${offer ? 'ATTENZIONE: offerta di ripresa presente' : 'nessuna offerta (atteso v0.39.3)'} · ${(await logTail()).match(/RIPRESA[^|]*/)?.[0] || ''}`.slice(0, 160));
 }
 // riposo finale: Nuovo video senza export (il risultato precedente deve essere rilasciato anche in OPFS)
 await pick(files[1]); await rec('riposo', 0, 'solo scelta file');

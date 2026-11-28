@@ -1114,7 +1114,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     setQueueMode(on) {
       st.qMode = !!on; root.dataset.queue = String(st.qMode); st.qShareFb = false;
       if (st.qMode) { st.file = null; setResume(null); R.pick.hidden = true; R.queue.hidden = false; if (st.stage === 'pick' || st.stage === 'done' || st.stage === 'error') setStage('ready'); }
-      else { st.queue = null; st.qCur = null; R.queue.hidden = true; R.pick.hidden = false; R.qNow.hidden = true; if (!st.busy) setStage('pick'); }
+      else { st.queue = null; st.qCur = null; st.file = null; R.est.innerHTML = R.estT.innerHTML = '—'; R.estSrc.hidden = true; R.warn.hidden = true; R.queue.hidden = true; R.pick.hidden = false; R.qNow.hidden = true; if (!st.busy) setStage('pick'); }
       resetCancel(); syncSettings();
     },
     /** Vista della coda dall'app: {running, curId, msg:{text,kind}|null, items:[{id,name,sizeMB,status,info,result,error,saved,hasFile,hasOut,interrupted,lost,resume}]}. */

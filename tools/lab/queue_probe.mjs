@@ -6,8 +6,7 @@
 // Scenari: 1) coda completa [A,B] + C aggiunto mentre lavora (va in fondo) → «Salva tutti» (3 file in un gesto)
 //          2) [A, HEVC, B, C]: C rimosso prima di partire, A annullata a metà, HEVC in errore → la coda prosegue, B fatto;
 //             «Riprova» su A; «Salva tutti» rifiutato → un tasto per file
-//          3) ripresa: [A,B,C], ricarica durante la voce 2 → coda ripristinata, A salvabile, B/C da riselezionare →
-//             «Riseleziona i video» → B riprende dai segmenti (RIPRESA nel log) → «Salva tutti»
+//          3) (v0.39.3) ricarica durante la voce 2 → coda NON ripristinata, OPFS vuoto, nessuna offerta di ripresa
 //          4) «Ferma la coda» durante una voce → la voce resta in attesa e riprende dai segmenti
 //          5) un solo file = coda da 1 (v0.38.5); «Aggiungi altri video» → coda; trascinamento di più file (+ un non video)
 //          6) (v0.36.2) risorse media costanti fra le voci: coda di 5 voci con qualità per scena e 2 player, PiP preparata
@@ -149,24 +148,13 @@ if (ONLY.includes('3')) { // ---- 3) ripresa dopo ricarica ----
   await page.click('[data-ref="go"]');
   await waitSt(0, 'fatto');
   await page.waitForFunction(() => [...document.querySelectorAll('[data-ref="log"] div')].some((d) => /^\[2\/3 [^\]]+\] .*segmento 1\/\d+ salvato/.test(d.textContent)), null, { timeout: 60000 });
-  await page.reload(); await page.waitForSelector('[data-ref="go"]');
-  await page.waitForFunction(() => document.querySelectorAll('.fcv-q-item').length === 3, null, { timeout: 10000 });
-  await page.waitForTimeout(500);
-  const sR = await sts(); ok(sR.join() === 'fatto,attesa*,attesa*', `3: coda ripristinata: A fatta, B e C da riselezionare (${sR})`);
-  ok(!!(await page.$('.fcv-q-item:nth-child(1) [data-act="save"]')), '3: risultato di A salvabile dopo la ricarica');
-  ok(/riprende/.test(await page.textContent('.fcv-q-item:nth-child(2)')), '3: B «riprende dai segmenti»');
-  ok(!(await page.$eval('[data-ref="qRelinkBox"]', (e) => e.hidden)), '3: «Riseleziona i video» visibile');
+  await page.reload(); await page.waitForSelector('[data-ref="go"]'); await page.waitForTimeout(1500);
+  // v0.39.3: alla riapertura la coda NON si ripristina: niente voci, niente offerta, OPFS e registro puliti
+  ok((await page.$$('.fcv-q-item')).length === 0 && (await page.$eval('#app', (r) => r.dataset.queue)) === 'false', '3: dopo la ricarica coda vuota (nessun ripristino)');
+  ok(await page.$eval('[data-ref="qRelinkBox"]', (e) => e.hidden), '3: nessuna offerta «Riseleziona i video»');
+  const r3 = await rec('3: dopo la ricarica'); ok(r3.opfs === 0, `3: OPFS vuoto (${r3.opfsList})`);
+  ok(/—/.test(await page.textContent('[data-ref="est"]')), '3: previsione «—» con coda vuota');
   await shots('ripresa');
-  await page.setInputFiles('[data-ref="qRelink"]', [A, B, C]); await page.waitForTimeout(400);
-  ok((await sts()).join() === 'fatto,attesa,attesa' && (await sts()).length === 3, `3: B e C riabbinati, A non duplicata (${await sts()})`);
-  await page.click('[data-ref="go"]'); await waitIdle();
-  const L = await logAll();
-  ok(/\[2\/3 coda2_avc\.mov\] RIPRESA: [1-9]/.test(L), '3: B riprende dai segmenti salvati (RIPRESA nel log)');
-  ok((await sts()).join() === 'fatto,fatto,fatto', `3: coda completata dopo la ripresa (${await sts()})`);
-  await page.click('[data-ref="qSaveAll"]'); await page.waitForTimeout(600);
-  const sh = await shared(); ok(sh.at(-1)?.length === 3, `3: «Salva tutti» con 3 file (${JSON.stringify(sh.at(-1))})`);
-  const r3 = await rec('3: dopo «Salva tutti»'); ok(r3.opfs === 0, `3: OPFS vuoto (${r3.opfsList})`);
-  await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
 }
 
 if (ONLY.includes('4')) { // ---- 4) «Ferma la coda» → riprende dai segmenti ----
