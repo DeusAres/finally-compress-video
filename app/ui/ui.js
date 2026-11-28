@@ -1,11 +1,11 @@
 // UI pixel art di finally-compress-video. Contratto: app/ui/README.md.
 // mountUI(root, handlers) → { setBusy, setDefaults, getSettings, setSaveMessage, reset } (+ coda v0.36: setQueueMode, setQueue, …)
-import { bus } from './bus.js?v=0.39.4';
-import { sprite, SPRITES } from './sprite.js?v=0.39.4';
-import { makeThumb } from './../lib/thumb.js?v=0.39.4';
-import { createLogStore } from './logstore.js?v=0.39.4';
-import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.39.4';
-import { estimateOutBytes, SCENE_TIME_FACTOR, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.39.4';
+import { bus } from './bus.js?v=0.39.5';
+import { sprite, SPRITES } from './sprite.js?v=0.39.5';
+import { makeThumb } from './../lib/thumb.js?v=0.39.5';
+import { createLogStore } from './logstore.js?v=0.39.5';
+import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.39.5';
+import { estimateOutBytes, SCENE_TIME_FACTOR, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.39.5';
 
 const BITRATES = [4, 6, 8, 10, 12, 14];
 const KEYFRAMES = [1, 4, 10];
@@ -575,12 +575,14 @@ export function mountUI(root, handlers = {}, opts = {}) {
   async function thumbPump() {
     if (thumbBusy || !thumbOk()) return; const job = thumbQ.shift(); if (!job) return;
     thumbBusy = true; const u = await makeThumb(job.blob); thumbBusy = false;
-    if (job.key !== 'single' && !thumbs.has(job.key)) { /* voce rimossa nel frattempo */ } else thumbs.set(job.key, u || 'err');
+    if (job.key !== 'single' && !thumbs.has(job.key)) { /* voce rimossa o cache svuotata nel frattempo */ } else thumbs.set(job.key, u || 'err');
     job.cb?.(u); if (job.key !== 'single') paintThumbs(); thumbPump();
   }
   function thumbFor(key, blob, cb) { if (!blob || thumbs.has(key) && key !== 'single') return; if (key !== 'single') thumbs.set(key, 'wait'); thumbQ.push({ key, blob, cb }); thumbPump(); }
-  function paintThumbs() { R.qList.querySelectorAll('.fcv-q-item').forEach((li) => { const u = thumbs.get(+li.dataset.qid), im = li.querySelector('.fcv-q-thumb'); if (im && u && u !== 'wait' && u !== 'err') { im.innerHTML = `<img src="${u}" alt="">`; } else if (im && u === 'err') im.dataset.err = '1'; }); }
-  function thumbSync(items) { const ids = new Set(items.map((it) => it.id)); for (const k of [...thumbs.keys()]) if (!ids.has(k)) thumbs.delete(k); for (let i = thumbQ.length - 1; i >= 0; i--) if (thumbQ[i].key !== 'single' && !ids.has(thumbQ[i].key)) thumbQ.splice(i, 1); for (const it of items) if (it.file && !thumbs.has(it.id)) thumbFor(it.id, it.file); }
+  function paintThumbs() { R.qList.querySelectorAll('.fcv-q-item').forEach((li) => { const u = thumbs.get(li.dataset.tk), im = li.querySelector('.fcv-q-thumb'); if (im && u && u !== 'wait' && u !== 'err') { im.innerHTML = `<img src="${u}" alt="">`; } else if (im && u === 'err') im.dataset.err = '1'; }); }
+  // v0.39.5: cache per IDENTITÀ del file (nome|dimensione|data), non per id di voce (gli id si ripetono fra code diverse).
+  const fKey = (it) => it.fkey || `${it.name}|${it.sizeMB}`;
+  function thumbSync(items) { const ids = new Set(items.map(fKey)); for (const k of [...thumbs.keys()]) if (!ids.has(k)) thumbs.delete(k); for (let i = thumbQ.length - 1; i >= 0; i--) if (thumbQ[i].key !== 'single' && !ids.has(thumbQ[i].key)) thumbQ.splice(i, 1); for (const it of items) if (it.file && !thumbs.has(fKey(it))) thumbFor(fKey(it), it.file); }
 
   // ---------- coda (v0.36) ----------
   // Previsione di una voce con le impostazioni correnti (stesse formule del singolo: estimate.js).
@@ -636,17 +638,17 @@ export function mountUI(root, handlers = {}, opts = {}) {
     else if (it.status === 'attesa') stTxt = `<b class="fcv-q-badge">In attesa</b>${it.resume ? ` riprende dal segmento ${it.resume.done + 1}/${it.resume.total}` : it.interrupted ? ' interrotto: riprende dai segmenti già pronti' : ''}${it.lost ? ' risultato perso: da ricomprimere' : ''}`;
     else if (it.status === 'corso') stTxt = `<b class="fcv-q-badge" data-k="run">In corso</b> <span class="fcv-q-pct px-digits">${Math.max(0, st.lastPct)} %</span>`;
     else if (it.status === 'fatto' && r?.kept) stTxt = `<b class="fcv-q-badge" data-k="off">${r.kept === 'light' ? 'Già leggero' : 'Non conviene'}</b> <span class="fcv-q-res">${esc(r.kept === 'light' ? 'tenuto l\'originale' : 'non conviene ricomprimere: tenuto l\'originale')} · ${fmtMB(r.inMB)} MB</span>`;
-    else if (it.status === 'fatto' && r) stTxt = `<b class="fcv-q-badge" data-k="ok">Fatto</b> <span class="fcv-q-res">${r.pct >= 0 ? '−' : '+'}${nf0.format(Math.abs(r.pct))} % · ${fmtMB(r.outMB)} MB · ${fmtTime(r.timeS)}</span>${it.saved ? ' <span class="fcv-q-saved">✓ salvato</span>' : ''}`;
+    else if (it.status === 'fatto' && r) stTxt = `<b class="fcv-q-badge" data-k="ok">Fatto</b> <span class="fcv-q-res">${r.pct >= 0 ? '−' : '+'}${nf0.format(Math.abs(r.pct))} % · ${fmtMB(r.outMB)} MB · ${fmtTime(r.timeS)}</span>${it.saved ? (it.hasOut ? ' <span class="fcv-q-saved">✓ salvato</span>' : ' <span class="fcv-q-saved">salvato (file rimosso)</span>') : ''}`;
     else if (it.status === 'errore') stTxt = `<b class="fcv-q-badge" data-k="bad">Errore</b> <span class="fcv-q-err">${esc(it.error || '')}</span>`;
     else if (it.status === 'annullata') stTxt = '<b class="fcv-q-badge" data-k="off">Annullata</b>';
-    if (it.status === 'fatto' && it.hasOut && !it.saved) act += `<button class="px-btn px-btn--ok" type="button" data-act="save" data-id="${it.id}">Salva nelle Foto</button>`;
+    if (it.status === 'fatto' && it.hasOut) act += it.saved ? `<button class="px-btn" type="button" data-act="save" data-id="${it.id}">Salvato ✓ · salva ancora</button>` : `<button class="px-btn px-btn--ok" type="button" data-act="save" data-id="${it.id}">Salva nelle Foto</button>`;
     if ((it.status === 'errore' || it.status === 'annullata')) act += `<button class="px-btn" type="button" data-act="retry" data-id="${it.id}">Riprova</button>`;
     const L = p?.light, light = L?.keep ? `<p class="fcv-q-st"><b class="fcv-q-badge" data-k="off">Già leggero</b> <span class="fcv-q-res">verrà tenuto l'originale (${nf1.format(L.srcMbps)} Mbps ≤ ${SCENE.keepRatio}× ${st.settings.bitrateMbps})${L.hint && L.pct > 0 ? ` · a ${L.hint} Mbps: ≈ −${nf0.format(L.pct)} %` : ''}</span></p>` : '';
     const est = L?.keep ? `<p class="fcv-q-est">→ = originale · ${fmtMB(p.mb)} MB</p>${light}` : p ? `<p class="fcv-q-est">→ ≈ ${fmtMB(vary ? p.mbL : p.mb)} MB${vary ? ` (≤ ${fmtMB(p.mb)} MB)` : ''}${p.pct != null ? ` (${p.pct > 0 ? '−' : '+'}${nf0.format(Math.abs(vary ? (1 - p.mbL / (p.mb / (1 - p.pct / 100))) * 100 : p.pct))} %)` : ''} · ≈ ${fmtTime(p.s)}</p>` : isPending(it) && !inf && it.hasFile ? '<p class="fcv-q-est">lettura…</p>' : '';
     const orig = inf?.exported ? `<p class="fcv-q-orig">Copia ricodificata da Foto (${esc(inf.exported[0] || '')}). Meglio l'originale: Foto › Condividi › Opzioni › «Attuale» › Salva in File.</p>` : '';
     const bad = inf?.error && isPending(it) ? `<p class="fcv-q-orig">Non leggibile: ${esc(inf.error)}</p>` : '';
-    const tu = thumbs.get(it.id), th = `<span class="fcv-q-thumb"${tu === 'err' ? ' data-err="1"' : ''}>${tu && tu !== 'wait' && tu !== 'err' ? `<img src="${tu}" alt="">` : sprite(SPRITES.film, { scale: 3 })}</span>`;
-    return `<li class="fcv-q-item" data-qid="${it.id}" data-st="${it.status}"${nf ? ' data-nf' : ''}>${th}<div class="fcv-q-body">
+    const tu = thumbs.get(fKey(it)), th = `<span class="fcv-q-thumb"${tu === 'err' ? ' data-err="1"' : ''}>${tu && tu !== 'wait' && tu !== 'err' ? `<img src="${tu}" alt="">` : sprite(SPRITES.film, { scale: 3 })}</span>`;
+    return `<li class="fcv-q-item" data-qid="${it.id}" data-tk="${esc(fKey(it))}" data-st="${it.status}"${nf ? ' data-nf' : ''}>${th}<div class="fcv-q-body">
       <div class="fcv-q-head"><span class="fcv-q-n">${i + 1}</span><b class="fcv-q-name">${esc(it.name)}</b>${it.status !== 'corso' ? `<button class="px-btn fcv-q-x" type="button" data-act="rm" data-id="${it.id}" aria-label="Rimuovi ${esc(it.name)} dalla coda" title="Rimuovi dalla coda">${sprite(SPRITES.trash, { scale: 2 })}</button>` : ''}</div>
       <div class="fcv-chips">${chips.join('')}</div>${est}
       <p class="fcv-q-st">${stTxt}</p>${it.status === 'corso' ? `<div class="px-bar fcv-q-bar" style="--p:${Math.max(0, st.lastPct) / 100}"><i></i></div>` : ''}${orig}${bad}${act ? `<div class="fcv-q-btns">${act}</div>` : ''}
@@ -723,11 +725,11 @@ export function mountUI(root, handlers = {}, opts = {}) {
     }).join('');
     R.qdFoot.innerHTML = S.length > 1 ? `<tr><th scope="row">Totale<small>da ${fmtMB(inMB)} MB</small></th><td>${fmtMB(outMB)}${pMB ? `<small>≈${fmtMB(pMB)}</small>` : ''}</td><td class="${pct >= 0 ? 'ok' : 'bad'}">${pct >= 0 ? '−' : '+'}${nf0.format(Math.abs(pct))}</td><td>${fmtTime(tS)}${pS ? `<small>≈${fmtTime(pS)}</small>` : ''}</td></tr>` : '';
     R.qdCap.textContent = S.length ? 'Reale e, sotto, previsto (≈)' : '';
-    const toSave = items.filter((it) => it.status === 'fatto' && it.hasOut && !it.saved);
-    R.qSaveAll.disabled = !toSave.length;
-    R.qSaveAllTxt.textContent = toSave.length ? (toSave.length === 1 ? 'Salva nelle Foto' : `Salva tutti nelle Foto (${toSave.length})`) : S.length ? 'Tutti salvati ✓' : 'Niente da salvare';
-    R.qdFiles.hidden = !(st.qShareFb && toSave.length);
-    R.qdFiles.innerHTML = toSave.map((it) => `<button class="px-btn px-btn--ok px-btn--block" type="button" data-act="save" data-id="${it.id}">Salva ${esc(it.name)}</button>`).join('');
+    const toSave = items.filter((it) => it.status === 'fatto' && it.hasOut && !it.saved), again = toSave.length ? [] : items.filter((it) => it.status === 'fatto' && it.hasOut);
+    R.qSaveAll.disabled = !toSave.length && !again.length;
+    R.qSaveAllTxt.textContent = toSave.length ? (toSave.length === 1 ? 'Salva nelle Foto' : `Salva tutti nelle Foto (${toSave.length})`) : again.length ? (again.length === 1 ? 'Salvato ✓ · salva ancora' : `Salvati ✓ · salva di nuovo (${again.length})`) : S.length ? 'Tutti salvati ✓' : 'Niente da salvare';
+    R.qdFiles.hidden = !(st.qShareFb && (toSave.length || again.length));
+    R.qdFiles.innerHTML = (toSave.length ? toSave : again).map((it) => `<button class="px-btn px-btn--ok px-btn--block" type="button" data-act="save" data-id="${it.id}">Salva ${esc(it.name)}</button>`).join('');
     R.qdNote.hidden = !(S.length && pMB && Math.abs(outMB / pMB - 1) > 0.15);
     R.qdNote.textContent = 'Peso reale lontano più del 15 % dalla previsione: la stima usa un bitrate medio fisso, ma scene molto semplici o molto movimentate pesano diversamente.';
   }
@@ -1016,7 +1018,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
   R.errCopy.addEventListener('click', () => { R.logBox.open = true; copyLog(); });
 
   // ---------- spazio occupato (v0.37.1): la logica sta in app/lib/storage.js, qui solo la vista ----------
-  const STATE_TXT = { inuse: 'in uso', resumable: 'riprendibile', unsaved: 'da salvare', free: 'libero' };
+  const STATE_TXT = { inuse: 'in uso', resumable: 'riprendibile', unsaved: 'da salvare', saved: 'già salvato', free: 'libero' };
   function syncStorage() {
     const m = st.storage, off = st.busy || !m;
     R.stFree.disabled = off || !m.freeBytes; R.stAll.disabled = off;
@@ -1114,7 +1116,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     setQueueMode(on) {
       st.qMode = !!on; root.dataset.queue = String(st.qMode); st.qShareFb = false;
       if (st.qMode) { st.file = null; setResume(null); R.pick.hidden = true; R.queue.hidden = false; if (st.stage === 'pick' || st.stage === 'done' || st.stage === 'error') setStage('ready'); }
-      else { st.queue = null; st.qCur = null; st.file = null; R.est.innerHTML = R.estT.innerHTML = '—'; R.estSrc.hidden = true; R.warn.hidden = true; R.queue.hidden = true; R.pick.hidden = false; R.qNow.hidden = true; if (!st.busy) setStage('pick'); }
+      else { thumbs.clear(); thumbQ.length = 0; st.queue = null; st.qCur = null; st.file = null; R.est.innerHTML = R.estT.innerHTML = '—'; R.estSrc.hidden = true; R.warn.hidden = true; R.queue.hidden = true; R.pick.hidden = false; R.qNow.hidden = true; if (!st.busy) setStage('pick'); }
       resetCancel(); syncSettings();
     },
     /** Vista della coda dall'app: {running, curId, msg:{text,kind}|null, items:[{id,name,sizeMB,status,info,result,error,saved,hasFile,hasOut,interrupted,lost,resume}]}. */

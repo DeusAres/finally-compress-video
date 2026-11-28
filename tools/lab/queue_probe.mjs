@@ -27,7 +27,7 @@ import { mkdirSync } from 'node:fs';
 import { arg, makeSamples, startServer, openProbe, SNAP_COLS } from './probe_kit.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const SRC = resolve(REPO, arg('--sample', 'samples/IMG_7440.mov')), SHOTS = arg('--shots', ''), ONLY = arg('--only', '1,2,3,4,5,6,7,8,9,10').split(',');
+const SRC = resolve(REPO, arg('--sample', 'samples/IMG_7440.mov')), SHOTS = arg('--shots', ''), ONLY = arg('--only', '1,2,3,4,5,6,7,8,9,10,11,12').split(',');
 const [A, B, C, D, E] = makeSamples(SRC, 5, 'coda');
 const server = await startServer(REPO);
 const PIP = () => { // Chromium headless: PiP «disponibile» (la richiesta vera non serve: conta il <video> preparato)
@@ -104,8 +104,8 @@ if (ONLY.includes('1')) { // ---- 1) coda completa + aggiunta durante il lavoro 
   await page.click('[data-ref="qSaveAll"]'); await page.waitForTimeout(600);
   const sh = await shared(); ok(sh.length === 1 && sh[0].length === 3, `1: «Salva tutti» = una sola condivisione con 3 file (${JSON.stringify(sh)})`);
   const r1 = await rec('1: dopo «Salva tutti»');
-  ok(r1.opfs === 0 && r1.blobUrls <= base.blobUrls + 3, `1: OPFS vuoto e Blob URL non cresciuti dopo il salvataggio (opfs ${r1.opfs}, url ${r1.blobUrls})`);
-  ok(/Tutti salvati/.test(await page.textContent('[data-ref="qSaveAll"]')), '1: tasto «Tutti salvati ✓»');
+  ok(r1.opfs === 3 && r1.blobUrls <= base.blobUrls + 3, `1: (v0.39.5) i risultati salvati restano in OPFS per risalvarli (opfs ${r1.opfs}, url ${r1.blobUrls})`);
+  ok(/salva di nuovo/.test(await page.textContent('[data-ref="qSaveAll"]')) && !(await page.$eval('[data-ref="qSaveAll"]', (b) => b.disabled)), '1: tasto «Salvati ✓ · salva di nuovo»');
   await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
   ok((await stage()).startsWith('pick') && (await page.$eval('#app', (r) => r.dataset.queue)) === 'false', '1: «Nuova coda» → passo 1 vuoto');
   await rec('1: riposo dopo «Nuova coda»');
@@ -137,7 +137,7 @@ if (ONLY.includes('2')) { // ---- 2) rimozione, annullo, errore (la coda prosegu
   for (let i = 0; i < 2; i++) { await page.click('[data-ref="qdFiles"] button'); await page.waitForTimeout(400); }
   const sh = await shared(); ok(sh.length === 2 && sh.every((x) => x.length === 1), `2: salvati uno per uno (${JSON.stringify(sh)})`);
   const r2 = await rec('2: dopo i salvataggi singoli');
-  ok(r2.opfs === 0, `2: OPFS vuoto (${r2.opfsList})`);
+  ok(r2.opfs === 2, `2: i due risultati salvati restano in OPFS (${r2.opfsList})`);
   await page.evaluate(() => { window.__shareMode = 'ok'; });
   await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
 }
@@ -297,6 +297,49 @@ if (ONLY.includes('10')) { // ---- 10) (v0.38.8) coda finita → «Rifai» → c
   ok((await sts()).join() === 'fatto,fatto', `10: rifatta con altro bitrate (${await sts()})`);
   const r10c = await rec('10: rifatta');
   ok(r10c.opfs === 2 && r10c.blobUrls <= r10a.blobUrls + 1, `10: OPFS e Blob URL stabili (opfs ${r10c.opfs}, url ${r10c.blobUrls} vs ${r10a.blobUrls})`);
+  await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
+}
+
+const spazio = async () => { // apre «Spazio occupato» e preme «Libera spazio»
+  await page.evaluate(() => { document.querySelector('[data-ref="stBox"]').open = true; });
+  await page.waitForFunction(() => /Spazio usato/.test(document.querySelector('[data-ref="stLine"]').textContent), null, { timeout: 20000 });
+  await page.waitForFunction(() => !document.querySelector('[data-ref="stFree"]').disabled, null, { timeout: 20000 });
+  await page.evaluate(() => document.querySelector('[data-ref="stFree"]').click()); await page.waitForTimeout(1200);
+};
+if (ONLY.includes('11')) { // ---- 11) (v0.39.5) salva → salva di nuovo → «Libera spazio»: Blob URL stabili, OPFS torna a 0 ----
+  await page.setInputFiles('[data-ref="input"]', [A, B]);
+  await page.waitForFunction(() => document.querySelectorAll('.fcv-q-item').length === 2); await waitInfo(); await sceneOff();
+  await page.click('[data-ref="go"]'); await waitIdle();
+  await page.evaluate(() => { window.__shared = []; });
+  const u0 = (await rec('11: fine coda')).blobUrls;
+  await page.waitForFunction(() => !document.querySelector('[data-ref="qSaveAll"]').disabled, null, { timeout: 30000 }).catch(async () => console.log('qSaveAll resta disabilitato:', await sts(), (await logAll()).split('\n').filter((l) => /ERRORE|errore|Error/.test(l)).slice(0, 3).join(' // ').slice(0, 600), await page.textContent('[data-ref="qSaveAll"]'), await page.$eval('#app', (r) => r.dataset.stage)));
+  await page.click('[data-ref="qSaveAll"]'); await page.waitForTimeout(600);
+  await page.click('[data-ref="qSaveAll"]'); await page.waitForTimeout(600); // salva di nuovo
+  await page.click('.fcv-q-item:nth-child(1) [data-act="save"]'); await page.waitForTimeout(600); // e una voce sola
+  const sh11 = await shared(); ok(sh11.length === 3 && sh11[0].length === 2 && sh11[1].length === 2 && sh11[2].length === 1, `11: tre condivisioni, anche dopo il primo salvataggio (${JSON.stringify(sh11)})`);
+  const r11a = await rec('11: dopo 3 salvataggi');
+  ok(r11a.opfs === 2 && r11a.blobUrls <= u0, `11: OPFS 2 e Blob URL stabili (opfs ${r11a.opfs}, url ${r11a.blobUrls} vs ${u0})`);
+  ok(/Salvato ✓ · salva ancora/.test(await page.textContent('.fcv-q-item:nth-child(1) [data-act="save"]')), '11: tasto della voce «Salvato ✓ · salva ancora»');
+  await spazio();
+  const r11b = await rec('11: dopo «Libera spazio»');
+  ok(r11b.opfs === 0, `11: OPFS torna a 0 dopo «Libera spazio» (${r11b.opfsList})`);
+  ok((await sts()).join() === 'fatto,fatto' && (await page.$$('.fcv-q-item [data-act="save"]')).length === 0, '11: voci «fatto» senza tasto di salvataggio');
+  ok(/salvato \(file rimosso\)/.test(await page.textContent('.fcv-q-item:nth-child(1)')), '11: «salvato (file rimosso)»');
+  ok(/Tutti salvati/.test(await page.textContent('[data-ref="qSaveAll"]')) && await page.$eval('[data-ref="qSaveAll"]', (b) => b.disabled), '11: «Tutti salvati ✓» disattivato');
+  await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
+}
+
+if (ONLY.includes('12')) { // ---- 12) (v0.39.5) due code di fila con file diversi → miniature diverse (cache per identità del file, non per id) ----
+  const thumbs = () => page.$$eval('.fcv-q-item .fcv-q-thumb img', (im) => im.map((i) => i.src));
+  const waitTh = () => page.waitForFunction(() => document.querySelectorAll('.fcv-q-item .fcv-q-thumb img').length >= 1, null, { timeout: 60000 }).catch(() => {});
+  await page.setInputFiles('[data-ref="input"]', [A]); await page.waitForSelector('.fcv-q-item'); await waitInfo(); await waitTh();
+  const t1 = await thumbs(), id1 = await page.$eval('.fcv-q-item', (e) => e.dataset.qid); await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
+  await page.setInputFiles('[data-ref="input"]', [B]); await page.waitForSelector('.fcv-q-item'); await waitInfo(); await waitTh();
+  const id2 = await page.$eval('.fcv-q-item', (e) => e.dataset.qid), key2 = await page.$eval('.fcv-q-item', (e) => e.dataset.tk), t2 = await thumbs();
+  ok(id1 !== id2, `12: id unici fra code diverse (${id1} ≠ ${id2})`);
+  ok(/coda2_avc/.test(key2), `12: cache per identità del file (${key2})`);
+  console.log(`     12: miniature coda 1 ${t1.length}, coda 2 ${t2.length}`);
+  ok(!/coda1_avc/.test(key2) && (await page.$$eval('.fcv-q-item', (l) => l.length)) === 1, '12: la seconda coda non eredita la chiave (né la miniatura) della prima');
   await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300);
 }
 

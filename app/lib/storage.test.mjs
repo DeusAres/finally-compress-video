@@ -99,3 +99,13 @@ test('gruppi, dimensioni e formati', () => {
   const g = groupItems([{ type: 'opfs', kind: 'temp' }, { type: 'cache', kind: 'cache' }, { type: 'opfs', kind: 'segment' }]);
   assert.deepEqual(g.map((x) => x.title), ['Export riprendibile', 'Temporanei e orfani', 'Cache offline']);
 });
+test('v0.39.5: risultato «salvato» resta in OPFS, conta come liberabile, «Libera spazio» lo toglie', async () => {
+  const x = env(), l = createLedger(null);
+  l.set({ type: 'opfs', path: 'out_ok.mov', kind: 'result', state: STATE.SAVED });
+  const ctx = { currentCache: 'fcv-NEW', keep: { opfs: ['jobs', 'out_ok.mov'] } };
+  let sc = await scanAll(x.e, ctx, l); const it = find(sc, 'opfs', 'out_ok.mov');
+  assert.equal(it.state, STATE.SAVED); assert.match(it.label, /salvato/); assert.ok(sc.free >= 5000);
+  assert.equal(lossLines(sc).filter((s) => /non salvat/.test(s)).length, 0);
+  const r = await freeSpace(x.e, sc, l); assert.ok(r.bytes >= 5000);
+  assert.ok(!x.root.tree['out_ok.mov'] && x.root.tree.jobs); // il job riprendibile resta
+});

@@ -2,9 +2,9 @@
 // Registro: ogni oggetto persistente si iscrive quando nasce (opfs.js: risultato; jobstore.js: segmenti dell'export; queuestore.js:
 // manifest della coda) con tipo, proprietario, dimensione e stato; è salvato in IndexedDB (db «fcv-ledger») e lavora la pulizia.
 // Scansione (OPFS, IndexedDB, Cache Storage, localStorage/sessionStorage) confrontata col registro: ciò che NON è iscritto è orfano
-// (stato «libero»). Stati: inuse (scrittura in corso) · resumable (export riprendibile / coda) · unsaved (risultato da salvare)
+// (stato «libero»). Stati: inuse (scrittura in corso) · resumable (export riprendibile / coda) · unsaved (risultato da salvare) · saved (già salvato, tenuto per poterlo risalvare: liberabile)
 // · free (liberabile senza perdere nulla). Il registro non lancia mai: un errore di storage non deve fermare l'app.
-export const STATE = { INUSE: 'inuse', RESUMABLE: 'resumable', UNSAVED: 'unsaved', FREE: 'free' };
+export const STATE = { INUSE: 'inuse', RESUMABLE: 'resumable', UNSAVED: 'unsaved', SAVED: 'saved', FREE: 'free' };
 export const LEDGER_DB = 'fcv-ledger', LEDGER_STORE = 'entries';
 export const fmtBytes = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : (n | 0) + ' B');
 const idOf = (type, path) => `${type}:${path}`;
@@ -139,7 +139,7 @@ export async function scanAll(env, ctx = {}, led = ledger) {
     const isJob = x.path === 'jobs', kind = isJob ? 'segment' : e?.kind === 'result' || prot ? 'result' : 'temp';
     let r = settleState(e, kind, prot ? (isJob ? STATE.RESUMABLE : STATE.UNSAVED) : null);
     if (ctx.busy && r.state === STATE.FREE) r = { ...r, state: STATE.INUSE }; // file in scrittura non iscritto: mai toccarlo durante l'export
-    items.push({ ...x, ...r, label: isJob ? `Export interrotto (${x.files} file)` : kind === 'result' ? `Risultato ${x.path}` : `${x.dir ? 'Cartella' : 'File'} temporaneo ${x.path}` });
+    items.push({ ...x, ...r, label: isJob ? `Export interrotto (${x.files} file)` : kind === 'result' ? `Risultato ${r.state === STATE.SAVED ? 'salvato ' : ''}${x.path}` : `${x.dir ? 'Cartella' : 'File'} temporaneo ${x.path}` });
   }
   for (const x of i) {
     const e = led.get('idb', x.path), prot = keepI.has(x.path);
@@ -155,7 +155,7 @@ export async function scanAll(env, ctx = {}, led = ledger) {
   // voci iscritte ma sparite dal disco: via dal registro
   const seen = new Set(items.map((x) => idOf(x.type, x.path)));
   for (const e of led.list()) if (!seen.has(e.id) && (e.type === 'opfs' || e.type === 'idb') && !(ctx.busy && e.state === STATE.INUSE)) led.drop(e.type, e.path);
-  const used = items.reduce((a, x) => a + x.size, 0), free = items.filter((x) => x.state === STATE.FREE).reduce((a, x) => a + x.size, 0);
+  const used = items.reduce((a, x) => a + x.size, 0), free = items.filter((x) => x.state === STATE.FREE || x.state === STATE.SAVED).reduce((a, x) => a + x.size, 0);
   return { est, items, used, free };
 }
 
@@ -180,7 +180,7 @@ export async function removeItem(env, item, led = ledger, { force = false } = {}
 /** «Libera spazio»: elimina tutto ciò che è libero (orfani, temporanei, cache vecchie). Ritorna {n, bytes}. */
 export async function freeSpace(env, scan, led = ledger) {
   let n = 0, bytes = 0;
-  for (const x of scan.items) if (x.state === STATE.FREE && await removeItem(env, x, led)) { n++; bytes += x.size; }
+  for (const x of scan.items) if ((x.state === STATE.FREE || x.state === STATE.SAVED) && await removeItem(env, x, led)) { n++; bytes += x.size; }
   return { n, bytes };
 }
 /** «Svuota tutto»: ogni voce non in uso (anche risultati non salvati, export riprendibile, coda, cache offline, preferenze). */

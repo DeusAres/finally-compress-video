@@ -80,7 +80,7 @@ test('risultati da salvare, nomi OPFS da tenere, statistiche, etichette e riassu
   q.items[1].status = ST.ERR; q.items[1].error = 'Errore: boom';
   q.items[2].status = ST.DONE; q.items[2].result = { opfsName: 'o3.mov', inMB: 80, outMB: 20, pct: 75, timeS: 20, predMB: 22, predS: 25 }; q.items[2].saved = true;
   assert.deepEqual(readyToSave(q).map((it) => it.id), [1]);
-  assert.deepEqual(keepNames(q), ['o1.mov']); assert.deepEqual(keepNames(null), []);
+  assert.deepEqual(keepNames(q), ['o1.mov', 'o3.mov']); // v0.39.5: anche i salvati restano (risalvabili) assert.deepEqual(keepNames(null), []);
   const s = queueStats(q);
   assert.deepEqual([s.n, s.done, s.err, s.toSave], [3, 2, 1, 1]);
   assert.equal(Math.round(s.pct), Math.round((1 - 60 / 180) * 100));
@@ -106,4 +106,9 @@ test('v0.37.4 fmtPct: segno esplicito, virgola e spazio (mai «−-69.3%»); voc
   assert.equal(queueStats(q).toSave, 1);
   const L = summaryLines(q);
   assert.match(L[2], /\| +orig\. \|/); assert.match(L[3], /\| +\+69 \|/);
+});
+test('v0.39.5: startId rende gli id unici fra code diverse; keepNames tiene anche i salvati', () => {
+  const q1 = newQueue(); addItems(q1, [a, b]);
+  const q2 = newQueue({ startId: q1.nextId }); addItems(q2, [c]);
+  assert.deepEqual(q2.items.map((it) => it.id), [3]);
 });

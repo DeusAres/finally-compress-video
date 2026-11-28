@@ -18,8 +18,8 @@ export const keyOf = (f) => ({ name: String(f.name), size: +f.size, lastModified
 export const sameKey = (a, b) => !!(a && b && a.name === b.name && a.size === b.size && a.lastModified === b.lastModified);
 
 /** Nuova coda vuota. */
-export function newQueue({ app = '', settings = null, now = Date.now() } = {}) {
-  return { v: QUEUE_VERSION, app, created: now, settings, nextId: 1, items: [] };
+export function newQueue({ app = '', settings = null, now = Date.now(), startId = 1 } = {}) { // v0.39.5: startId: l'app tiene gli id unici fra code diverse
+  return { v: QUEUE_VERSION, app, created: now, settings, nextId: startId, items: [] };
 }
 
 /**
@@ -115,7 +115,8 @@ export function fmtPct(saved, digits = 1) {
 }
 
 /** Nomi OPFS da NON cancellare all'avvio / nelle pulizie (risultati della coda non ancora salvati). */
-export const keepNames = (q) => (q ? readyToSave(q).map((it) => it.result.opfsName).filter(Boolean) : []);
+// v0.39.5: anche i risultati già salvati restano in OPFS (si può risalvare); li libera «Spazio» (stato «saved»).
+export const keepNames = (q) => (q ? q.items.filter((it) => it.status === ST.DONE && it.result?.opfsName).map((it) => it.result.opfsName) : []);
 
 /** Etichetta del log: «[2/3 IMG_0001.MOV]». */
 export function itemLabel(q, id) {

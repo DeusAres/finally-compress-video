@@ -1,8 +1,8 @@
 <!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="color-scheme" content="light dark">
-<title>Compressore HDR v0.39.4</title>
+<title>Compressore HDR v0.39.5</title>
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="theme-color" content="#f3ecdc"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Finally Compress">
-<link rel="stylesheet" href="app/ui/theme.css?v=0.39.4"><link rel="stylesheet" href="app/ui/ui.css?v=0.39.4">
+<link rel="stylesheet" href="app/ui/theme.css?v=0.39.5"><link rel="stylesheet" href="app/ui/ui.css?v=0.39.5">
 <style>
 html,body{touch-action:manipulation}
 body{margin:0;background:var(--bg)}
@@ -15,31 +15,31 @@ body{margin:0;background:var(--bg)}
 </style></head><body>
 <main id="app-wrap"><button id="update" type="button" hidden></button><div id="notice" role="status" aria-live="polite" hidden></div><div id="app"></div></main>
 <script type="module">
-import { openVideoElement, seekFrames, parallelFrames, newStats, releaseVideoElement, warmPlayers, isSeekTimeout, isUnverified, REJOIN_AFTER } from './app/lib/frames.js?v=0.39.4';
-import { installMediaDiag, mediaDiagLine } from './app/lib/mediadiag.js?v=0.39.4';
-import { estimateOutBytes, estimateTimeS, estimateLikelyMB } from './app/ui/estimate.js?v=0.39.4';
-import { createHevcEncoder } from './app/lib/encode.js?v=0.39.4';
-import { downscaleDims, avgFramerate, verifyDownscale, dsError, sdrDsError, sdrRes, resDims, resBitrateFactor } from './app/lib/downscale.js?v=0.39.4';
-import { openSdrSource, pickSdrCodec, sdrWindow, SDR } from './app/lib/sdrpath.js?v=0.39.4';
-import { colorPlan, describeHdrBoxes, pqPeakNits } from './app/lib/colorinfo.js?v=0.39.4';
-import { realBitrate, createSegmentRate, BR_WINDOW, BR_MIN_FRAMES } from './app/lib/brctl.js?v=0.39.4';
-import { patchHvcC, stripParameterSets } from './app/lib/hevc-vui.js?v=0.39.4';
-import { extractNals, appendNals, extractDoviConfigBox, locateMoov } from './app/lib/dovi.js?v=0.39.4';
-import { finishMoov, rewriteMoov, sourceFtypPatch, videoEntryBoxes } from './app/lib/mp4-post.js?v=0.39.4';
-import { readPassthrough, selectPassthrough, planPassthroughMdat, copyPassthroughData, addPassthroughTracks, describeAdded } from './app/lib/passthrough.js?v=0.39.4';
-import { detectEcho, estimateGain, createEchoRemover, estimateEchoFilter, createEchoRemoverV2, createEchoRemoverV3, removeEchoV4 } from './app/lib/echo.js?v=0.39.4';
-import { cleanOpfs, opfsSupported, opfsSpace, openOpfsStore } from './app/lib/opfs.js?v=0.39.4';
-import { peekJob, discardJob, openJob, planSegments, segEnd, fileKey, sameFile, sameVideoSettings, bytesEqual, JOB_VERSION } from './app/lib/jobstore.js?v=0.39.4';
-import { startKeepAlive } from './app/lib/keepalive.js?v=0.39.4';
-import { unlock as chimeUnlock, askNotify, done as chimeDone, fail as chimeFail } from './app/lib/chime.js?v=0.39.4';
-import { createPip, pipSupported, pipClip } from './app/lib/pip.js?v=0.39.4';
-import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE } from './app/lib/scenesearch.js?v=0.39.4';
-import { inspectMovie, judgeOrigin } from './app/lib/origin.js?v=0.39.4';
-import { newQueue, addItems, removeItem, retryItem, nextItem, matchFiles, restoreQueue, uniqueOutName, readyToSave, keepNames as queueKeep, itemLabel, queueStats, summaryLines, findItem, fmtPct, ST } from './app/lib/queue.js?v=0.39.4';
-import { loadQueue, saveQueue } from './app/lib/queuestore.js?v=0.39.4';
-import { ledger, scanAll, freeSpace, clearAll, removeItem as storageRemove, lossLines, groupItems, fmtBytes } from './app/lib/storage.js?v=0.39.4';
-import { mountUI } from './app/ui/ui.js?v=0.39.4';
-import { bus, emit } from './app/ui/bus.js?v=0.39.4';
+import { openVideoElement, seekFrames, parallelFrames, newStats, releaseVideoElement, warmPlayers, isSeekTimeout, isUnverified, REJOIN_AFTER } from './app/lib/frames.js?v=0.39.5';
+import { installMediaDiag, mediaDiagLine } from './app/lib/mediadiag.js?v=0.39.5';
+import { estimateOutBytes, estimateTimeS, estimateLikelyMB } from './app/ui/estimate.js?v=0.39.5';
+import { createHevcEncoder } from './app/lib/encode.js?v=0.39.5';
+import { downscaleDims, avgFramerate, verifyDownscale, dsError, sdrDsError, sdrRes, resDims, resBitrateFactor } from './app/lib/downscale.js?v=0.39.5';
+import { openSdrSource, pickSdrCodec, sdrWindow, SDR } from './app/lib/sdrpath.js?v=0.39.5';
+import { colorPlan, describeHdrBoxes, pqPeakNits } from './app/lib/colorinfo.js?v=0.39.5';
+import { realBitrate, createSegmentRate, BR_WINDOW, BR_MIN_FRAMES } from './app/lib/brctl.js?v=0.39.5';
+import { patchHvcC, stripParameterSets } from './app/lib/hevc-vui.js?v=0.39.5';
+import { extractNals, appendNals, extractDoviConfigBox, locateMoov } from './app/lib/dovi.js?v=0.39.5';
+import { finishMoov, rewriteMoov, sourceFtypPatch, videoEntryBoxes } from './app/lib/mp4-post.js?v=0.39.5';
+import { readPassthrough, selectPassthrough, planPassthroughMdat, copyPassthroughData, addPassthroughTracks, describeAdded } from './app/lib/passthrough.js?v=0.39.5';
+import { detectEcho, estimateGain, createEchoRemover, estimateEchoFilter, createEchoRemoverV2, createEchoRemoverV3, removeEchoV4 } from './app/lib/echo.js?v=0.39.5';
+import { cleanOpfs, opfsSupported, opfsSpace, openOpfsStore } from './app/lib/opfs.js?v=0.39.5';
+import { peekJob, discardJob, openJob, planSegments, segEnd, fileKey, sameFile, sameVideoSettings, bytesEqual, JOB_VERSION } from './app/lib/jobstore.js?v=0.39.5';
+import { startKeepAlive } from './app/lib/keepalive.js?v=0.39.5';
+import { unlock as chimeUnlock, askNotify, done as chimeDone, fail as chimeFail } from './app/lib/chime.js?v=0.39.5';
+import { createPip, pipSupported, pipClip } from './app/lib/pip.js?v=0.39.5';
+import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE } from './app/lib/scenesearch.js?v=0.39.5';
+import { inspectMovie, judgeOrigin } from './app/lib/origin.js?v=0.39.5';
+import { newQueue, addItems, removeItem, retryItem, nextItem, matchFiles, restoreQueue, uniqueOutName, readyToSave, keepNames as queueKeep, itemLabel, queueStats, summaryLines, findItem, fmtPct, ST } from './app/lib/queue.js?v=0.39.5';
+import { loadQueue, saveQueue } from './app/lib/queuestore.js?v=0.39.5';
+import { ledger, STATE, scanAll, freeSpace, clearAll, removeItem as storageRemove, lossLines, groupItems, fmtBytes } from './app/lib/storage.js?v=0.39.5';
+import { mountUI } from './app/ui/ui.js?v=0.39.5';
+import { bus, emit } from './app/ui/bus.js?v=0.39.5';
 import * as MB from './vendor/mediabunny-1.65.1.min.mjs';
 installMediaDiag(); // v0.36.2: conteggio di <video>/<audio> (anche fuori dal DOM) e codec aperti → riga «risorse:» nel log
 const $ = (id) => document.getElementById(id);
@@ -51,8 +51,8 @@ const noticeEl = $('notice');
 const notice = (t, kind = '') => { noticeEl.textContent = t || ''; noticeEl.className = kind; noticeEl.hidden = !t; };
 const VER = document.title.match(/v[\d.]+/)?.[0] || 'v?';
 // Stamped by tools/stamp-version.sh (rewritten on every run): BUILD_ID is the release id (= version.txt), BUILD_LABEL the header label.
-const BUILD_ID = '0.39.4-20261128T180952Z';
-const BUILD_LABEL = 'v0.39.4 · 28/11 19:09';
+const BUILD_ID = '0.39.5-20261128T192730Z';
+const BUILD_LABEL = 'v0.39.5 · 28/11 20:27';
 let pip = null; // Picture-in-Picture (v0.21): <video> muto separato che tiene viva la pagina fuori da Safari
 let ui = null, cfg = { bitrateMbps: 8, keyframeS: 4, audioMode: 'copy', bgAudio: false, par2: false, sceneQ: true, downscale: false, apac: true, container: 'mov', mode: 'hdr', res: 'orig' }, NFtot = 0;
 let parTrialOff = false; // v0.34.1: un intoppo durante le prove (più video attivi) non spegne la parallela della codifica finale
@@ -67,6 +67,7 @@ const bg = { hiddenAt: 0, frameAt: 0, hiddenMs: 0, frames: 0, n: 0 }; // statist
 // Coda (v0.36, app/lib/queue.js): Q = manifest (persistito in IndexedDB); i File sorgente e i File risultato (OPFS) vivono solo qui.
 // Q = null → modalità singola, identica a prima. Un solo export alla volta: la coda chiama la stessa exportCurrent() del singolo.
 let Q = null, qRun = null, qCurId = 0, qMsg = null; // qRun: {stop} mentre la coda lavora; qMsg: {text, kind} sopra la lista
+let qIdNext = 1; // v0.39.5: id delle voci unici fra code diverse della sessione (miniature, mappe per id)
 const qFiles = new Map(), qOuts = new Map(), qUrls = new Map(); // id → File sorgente · File risultato (OPFS) · {url, t} download di ripiego
 let outOpfsName = '', outNameHook = null; // nome OPFS del risultato dell'ultima run; hook per nomi unici nella coda
 const MB_ = 1048576;
@@ -951,7 +952,7 @@ function saveQ() { if (!Q) return; saveQueue(Q).then((r) => { if (!r.ok && !qSav
 function queueView() {
   if (!Q) return null;
   return { running: !!qRun, curId: qCurId, msg: qMsg, items: Q.items.map((it) => ({ id: it.id, name: it.key.name, sizeMB: it.key.size / MB_, status: it.status, info: it.info || null,
-    result: it.result || null, error: it.error || '', saved: !!it.saved, hasFile: qFiles.has(it.id), file: qFiles.get(it.id) || null, hasOut: qOuts.has(it.id), interrupted: !!it.interrupted, lost: !!it.lost, resume: it.resume || null })) };
+    fkey: `${it.key.name}|${it.key.size}|${it.key.lastModified}`, result: it.result || null, error: it.error || '', saved: !!it.saved, hasFile: qFiles.has(it.id), file: qFiles.get(it.id) || null, hasOut: qOuts.has(it.id), interrupted: !!it.interrupted, lost: !!it.lost, resume: it.resume || null })) };
 }
 function renderQueue() { if (ui) ui.setQueue(queueView()); }
 const setQMsg = (text, kind = 'warn') => { qMsg = text ? { text, kind } : null; renderQueue(); };
@@ -983,7 +984,7 @@ async function onQueueAdd(files, { includeCurrent = false } = {}) {
     if (running) return; // export singolo in corso: la UI non offre l'aggiunta
     const curF = includeCurrent && file ? file : null;
     releasing = releaseResult().then((n) => { if (n) log(`risultato precedente rilasciato (${n} file OPFS rimossi)`); }, () => {});
-    Q = newQueue({ app: VER, settings: ui.getSettings() }); qMsg = null;
+    Q = newQueue({ app: VER, settings: ui.getSettings(), startId: qIdNext }); qMsg = null;
     try { const pj = await peekJob(); if (pj && pj.done > 0 && pj.manifest.app === VER && files.some((f) => sameFile(pj.manifest.file, fileKey(f)))) { ui.applySettings(pj.manifest.settings); log(`export interrotto trovato per questo video: ${pj.done}/${pj.total} segmenti pronti: si riprende con le impostazioni di allora`); } } catch {}
     file = null; info = null; analysis = null; savedJob = null; ui.setResume(null); notice('');
     if (curF) files = [curF, ...files];
@@ -991,7 +992,7 @@ async function onQueueAdd(files, { includeCurrent = false } = {}) {
   }
   const { matched, rest } = matchFiles(Q, files, needsFile);
   for (const [it, f] of matched) { qFiles.set(it.id, f); delete it.lost; qlog(it, `riabbinato al file scelto (${(f.size / MB_).toFixed(1)} MB)`); }
-  const { added, dup } = addItems(Q, rest);
+  const { added, dup } = addItems(Q, rest); qIdNext = Math.max(qIdNext, Q.nextId);
   rest.forEach((f) => { const it = added.find((x) => x.key.name === f.name && x.key.size === f.size && x.key.lastModified === f.lastModified); if (it) qFiles.set(it.id, f); });
   if (added.length || matched.length) log(`coda: ${added.length ? `+${added.length} video` : ''}${added.length && matched.length ? ', ' : ''}${matched.length ? `${matched.length} riabbinati` : ''}${dup.length - matched.length > 0 ? ` (${dup.length - matched.length} già in coda, ignorati)` : ''} → ${Q.items.length} in coda${qRun ? ' (in fondo, dopo quelli già in coda)' : ''}`);
   else if (dup.length) setQMsg(`${dup.length === 1 ? 'Questo video è già' : 'Questi video sono già'} in coda.`, 'warn');
@@ -1087,7 +1088,7 @@ async function stAfterRemoved(removed) {
   if (Q && has('idb', 'fcv/kv') && !qRun) clearQueueAll();
   else if (Q) {
     let ch = false;
-    for (const it of Q.items) if (it.result?.opfsName && has('opfs', it.result.opfsName) && !it.saved) { await releaseQueueOut(it.id); it.status = ST.WAIT; it.lost = true; delete it.result; ch = true; }
+    for (const it of Q.items) if (it.result?.opfsName && has('opfs', it.result.opfsName)) { await releaseQueueOut(it.id); if (it.saved) { ch = true; continue; } it.status = ST.WAIT; it.lost = true; delete it.result; ch = true; }
     if (ch) { saveQ(); renderQueue(); }
   }
   if (has('opfs', 'jobs')) { savedJob = null; ui.setResume(null); if (Q) { await annotateResume(null); renderQueue(); } }
@@ -1113,7 +1114,7 @@ async function onStorageAct(act, id) {
   await stRefresh();
 }
 async function markSaved(ids, how) {
-  for (const id of ids) { const it = Q && findItem(Q, id); if (!it) continue; it.saved = true; await releaseQueueOut(id); qlog(it, `${how}: file compresso tolto dalla memoria dell'app`); }
+  for (const id of ids) { const it = Q && findItem(Q, id); if (!it) continue; it.saved = true; if (it.result?.opfsName) ledger.set({ type: 'opfs', path: it.result.opfsName, kind: 'result', state: STATE.SAVED }); qlog(it, `${how}: file compresso tenuto per poterlo salvare di nuovo (si libera da «Spazio»)`); }
   saveQ(); renderQueue();
 }
 // Salva una voce (SINCRONO nel tap: share sheet → «Salva video»; ripiego: download, file rilasciato dopo 60 s).
@@ -1123,17 +1124,19 @@ function onQueueSave(id) {
     navigator.share({ files: [f] }).then(() => markSaved([id], 'salvato'), (e) => { if (e?.name !== 'AbortError') setQMsg(`Condivisione di ${it.key.name} non riuscita: ${e?.message || e}`, 'bad'); });
     return;
   }
-  const old = qUrls.get(id); if (old) { clearTimeout(old.t); URL.revokeObjectURL(old.url); }
-  const url = URL.createObjectURL(f), t = setTimeout(() => { if (qUrls.get(id)?.url === url) markSaved([id], 'scaricato'); }, 60000);
+  const old = qUrls.get(id); if (old) { clearTimeout(old.t); URL.revokeObjectURL(old.url); qUrls.delete(id); }
+  const url = URL.createObjectURL(f), t = setTimeout(() => { if (qUrls.get(id)?.url === url) { try { URL.revokeObjectURL(url); } catch {} qUrls.delete(id); markSaved([id], 'scaricato'); } }, 60000);
   qUrls.set(id, { url, t });
   const a = Object.assign(document.createElement('a'), { href: url, download: f.name }); document.body.appendChild(a); a.click(); a.remove();
-  setQMsg(`Download di ${f.name} avviato: il file compresso viene tolto dall'app fra un minuto.`, 'warn');
+  setQMsg(`Download di ${f.name} avviato: il collegamento si rilascia fra un minuto (il file resta per salvarlo ancora).`, 'warn');
 }
 // «Salva tutti nelle Foto»: UNA share sheet con tutti i file pronti (un solo gesto). Se il browser non accetta più file insieme
 // o la condivisione fallisce → messaggio e salvataggio uno per uno con il tasto di ogni voce.
 function onQueueSaveAll() {
   if (!Q) return;
-  const items = readyToSave(Q).filter((it) => qOuts.has(it.id)); if (!items.length) return;
+  let items = readyToSave(Q).filter((it) => qOuts.has(it.id));
+  if (!items.length) items = Q.items.filter((it) => it.status === ST.DONE && it.saved && qOuts.has(it.id)); // v0.39.5: risalvataggio
+  if (!items.length) return;
   if (items.length === 1) { onQueueSave(items[0].id); return; }
   const files = items.map((it) => qOuts.get(it.id)), ids = items.map((it) => it.id), tot = files.reduce((a, f) => a + f.size, 0);
   const fallback = (why) => { const m = `${why}: salva i video uno per uno con «Salva» su ciascuno.`; log('coda: ' + m, 'warn'); setQMsg(m, 'bad'); ui.setQueueShareFallback(true); };
@@ -1158,7 +1161,7 @@ async function runQueueItem(it) {
   log(`▶ voce ${idx} di ${N}: ${file.name} — ${(file.size / MB_).toFixed(1)} MB`, 'summary');
   log(resLine('inizio voce'));
   saveQ(); renderQueue();
-  outNameHook = (n) => uniqueOutName(new Set(Q.items.filter((x) => x !== it && x.result && !x.saved).map((x) => x.result.opfsName)), n);
+  outNameHook = (n) => uniqueOutName(new Set(Q.items.filter((x) => x !== it && x.result && qOuts.has(x.id)).map((x) => x.result.opfsName)), n);
   let res = 'ok';
   try {
     const r = await exportCurrent();
