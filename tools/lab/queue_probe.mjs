@@ -167,6 +167,8 @@ if (ONLY.includes('4')) { // ---- 4) «Ferma la coda» → riprende dai segmenti
   ok(/riprende/.test(await page.textContent('.fcv-q-item:nth-child(1)')), '4: la voce fermata riprende dai segmenti');
   await page.click('[data-ref="go"]'); await waitIdle();
   ok(/\[1\/2 coda1_avc\.mov\] RIPRESA/.test(await logAll()) && (await sts()).join() === 'fatto,fatto', '4: ripresa dopo «Ferma la coda» e coda completata');
+  await page.click('[data-ref="qRedo"]'); await page.waitForTimeout(600); // v0.39.3: «Rifai» riparte subito, i File restano
+  ok((await sts()).join() === 'attesa,attesa', `4: «Rifai» senza riselezionare (${await sts()})`);
   await page.click('[data-ref="qNew"]'); await page.waitForTimeout(300); // due risultati non salvati: confermato dal dialogo
 }
 
