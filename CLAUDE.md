@@ -24,6 +24,17 @@ Mai Opus per ciò che Sonnet/Haiku fanno bene. Mai più agenti per lo stesso tem
 
 Niente esplorazione libera del repo, niente installazioni non richieste, niente rifacimento di misure già nel prompt.
 
+## Pianificazione prima di agire (sempre: coordinatore e subagenti)
+Come un viaggio da A a B: prima si sceglie mezzo e strada, poi si parte. Nessun comando/lettura/modifica prima del piano.
+1. **Arrivo**: criterio di «fatto» verificabile (cosa deve essere vero alla fine).
+2. **Partenza**: cosa è già noto (prompt, log, CLAUDE.md, misure) → da NON rileggere né rimisurare.
+3. **Strade possibili** (2–3): per ciascuna stima costo (letture/righe, comandi, tempo macchina, token), rischio, cosa può bloccarla. Scegli la più economica che raggiunge l'arrivo; scarta le altre con una riga.
+4. **Tappe**: passi numerati con l'output atteso di ognuno e il punto di controllo (test mirato / misura). Accorpa i comandi indipendenti in un solo giro; leggi solo i file/funzioni/intervalli necessari.
+5. **Dove si spreca**: individua in anticipo i passi lenti o costosi (build, Playwright, VMAF, file grandi, suite completa) e riducili (campioni corti, un solo giro, cache).
+6. **Uscite**: condizioni di stop (es. 2 tentativi falliti sulla stessa strada → cambia strada o riferisci; budget superato → riferisci con ciò che c'è).
+- Il piano (max ~8 righe) va scritto come prima riga dello stato in `/tmp/claude-0/agent-status/<slug>.log` (subagenti) o in sintesi nel prompt (coordinatore, che pianifica anche quali subagenti lanciare, con che modello e in che ordine/parallelo). Se durante l'esecuzione il piano cambia, una riga «ripiano: …» nel log.
+- Ogni prompt di subagente include: «Prima di agire scrivi il piano (arrivo, già noto, strada scelta e scartate con costo stimato, tappe, uscite) nel log di stato.»
+
 ## Stato dei subagenti (sempre)
 - Ogni prompt di subagente include: «Scrivi lo stato in `/tmp/claude-0/agent-status/<slug>.log`: una riga `HH:MM · fase · % stimata · prossimo passo` all'inizio, a ogni cambio di fase e almeno ogni ~5 min nei lavori lunghi; ultima riga `FATTO` o `ERRORE: …`.» (slug breve e unico per compito).
 - Il coordinatore controlla con `tools/agent-status.sh` (riepilogo con età dell'ultimo aggiornamento) o `tools/agent-status.sh <slug>`; uno stato fermo da >15 min senza processi attivi = agente bloccato → SendMessage o TaskStop.
