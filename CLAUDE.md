@@ -24,6 +24,10 @@ Mai Opus per ciò che Sonnet/Haiku fanno bene. Mai più agenti per lo stesso tem
 
 Niente esplorazione libera del repo, niente installazioni non richieste, niente rifacimento di misure già nel prompt.
 
+## Stato dei subagenti (sempre)
+- Ogni prompt di subagente include: «Scrivi lo stato in `/tmp/claude-0/agent-status/<slug>.log`: una riga `HH:MM · fase · % stimata · prossimo passo` all'inizio, a ogni cambio di fase e almeno ogni ~5 min nei lavori lunghi; ultima riga `FATTO` o `ERRORE: …`.» (slug breve e unico per compito).
+- Il coordinatore controlla con `tools/agent-status.sh` (riepilogo con età dell'ultimo aggiornamento) o `tools/agent-status.sh <slug>`; uno stato fermo da >15 min senza processi attivi = agente bloccato → SendMessage o TaskStop.
+
 ## Versione stabile
 - **Ultima stabile: v0.37.3**, commit `c58c12e` (tag locale `stable-v0.37.3`; il push dei tag è bloccato dal proxy: fa fede l'hash). Rollback: su un branch `git checkout c58c12e -- .`, poi `tools/stamp-version.sh` con un numero di versione NUOVO (mai riusarne uno: cache/service worker), commit e push su `main`. Aggiornare la versione stabile solo su decisione dell'utente.
 
