@@ -53,13 +53,17 @@ export function saveSpeed(o, fps, totalS) {
 // v0.34.1 su IMG_3053 prove 8.8 s + codifica 4.2 s (2 player) ≈ 3×. v0.35 (prove più veloci, research/12 §12): stima ≈ 1.6×, da
 // rimisurare sul device con la riga «prove: tempi …» del log. Tenere uguale a scenesearch.SCENE.timeFactor.
 export const SCENE_TIME_FACTOR = 1.6;
+// v0.40 «prove in parallelo» (settings.trialPipe, solo SDR / HDR 8 bit): IPOTESI 1.3 (= trialpipe.PIPE.timeFactor), non ancora misurata
+// sul device: resta in serie solo la prima prova + le attese dell'encoder (riga «prove in parallelo: …» del log). In HDR 10 bit nessun effetto.
+export const PIPE_TIME_FACTOR = 1.3;
+export const sceneTimeFactor = ({ trialPipe = false, mode = 'hdr' } = {}) => (trialPipe && fastMode(mode) ? PIPE_TIME_FACTOR : SCENE_TIME_FACTOR);
 /** Tempo totale previsto in secondi + fonte della velocità. sceneQ: tempo del video × SCENE_TIME_FACTOR (variabile). */
 // mode 'sdr' / 'hdr8': velocità della propria classe; qualità per scena ×SCENE_TIME_FACTOR come in HDR (v0.39, prove a 8 bit); downscale = qualunque riduzione (settings.res).
-export function estimateTimeS({ durS, fps = 30, audioMode = 'copy', par2, width, height, sceneQ = false, downscale = false, mode = 'hdr', res = null }) {
+export function estimateTimeS({ durS, fps = 30, audioMode = 'copy', par2, width, height, sceneQ = false, trialPipe = false, downscale = false, mode = 'hdr', res = null }) {
   if (!(durS > 0)) return null;
   const sdr = fastMode(mode), ds = sdr ? !!downscale || (res != null && res !== 'orig' && +res > 0 && +res < Math.min(width || 0, height || 0)) : downscale;
   const frames = durS * (fps > 0 ? fps : 30), sp = expectedFps({ par2, width, height, downscale: ds, mode });
-  const tv = frames / sp.fps * (sceneQ ? SCENE_TIME_FACTOR : 1);
+  const tv = frames / sp.fps * (sceneQ ? sceneTimeFactor({ trialPipe, mode }) : 1);
   return { s: 0.5 + tv * 1.03 + 0.5 + (audioMode === 'v4' ? 0.07 * durS : 0), measured: sp.measured, fps: sp.fps, variable: !!sceneQ, guess: !!sp.guess };
 }
 

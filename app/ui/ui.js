@@ -5,7 +5,7 @@ import { sprite, SPRITES } from './sprite.js?v=0.39.6';
 import { makeThumb } from './../lib/thumb.js?v=0.39.6';
 import { createLogStore } from './logstore.js?v=0.39.6';
 import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.39.6';
-import { estimateOutBytes, SCENE_TIME_FACTOR, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.39.6';
+import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.39.6';
 
 const BITRATES = [4, 6, 8, 10, 12, 14];
 const KEYFRAMES = [1, 4, 10];
@@ -48,7 +48,7 @@ const PHASES = [
 ];
 const WEIGHT = { analisi: 0.04, video: 0.82, assemblaggio: 0.04, audio: 0.07, scrittura: 0.03 };
 const parN = (s) => (s.par2 ? (s.par3 ? 3 : 2) : 0); // player di estrazione per la stima del tempo (0 = 1 player)
-const DEFAULTS = { mode: 'hdr', bitrateMbps: 8, keyframeS: 4, audioMode: 'copy', bgAudio: false, par2: true, par3: false, sceneQ: true, apac: true, container: 'mov' }; // par3 (v0.37, sperimentale): 3 player invece di 2 // container: 'mov' (QuickTime, come gli originali iPhone, v0.34) | 'mp4' // apac: audio spaziale + metadati iPhone (mebx) mantenuti (v0.32/v0.33, solo se la sorgente li ha) // par2 ON da v0.24 (verificato su iPhone, anche con PiP; fallback automatico)
+const DEFAULTS = { mode: 'hdr', bitrateMbps: 8, keyframeS: 4, audioMode: 'copy', bgAudio: false, par2: true, par3: false, sceneQ: true, trialPipe: false, apac: true, container: 'mov' }; // trialPipe (v0.40, sperimentale): prove per scena in parallelo alla codifica (solo SDR / HDR 8 bit) // par3 (v0.37, sperimentale): 3 player invece di 2 // container: 'mov' (QuickTime, come gli originali iPhone, v0.34) | 'mp4' // apac: audio spaziale + metadati iPhone (mebx) mantenuti (v0.32/v0.33, solo se la sorgente li ha) // par2 ON da v0.24 (verificato su iPhone, anche con PiP; fallback automatico)
 
 const nf1 = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 0 });
@@ -190,6 +190,7 @@ function template(opts) {
       <fieldset class="fcv-field">
         <legend class="px-label">Sperimentale</legend>
         ${opt('fcv-sceneq', 'Qualità garantita per scena', '~1,6× più lento', 'Prova più bitrate per ogni tratto e sceglie il minimo che resta «quasi perfetto» (VMAF stimato ≥ 88); più lento. Il bitrate scelto sopra diventa il limite massimo: il file non pesa mai più della stima.')}
+        ${opt('fcv-trialpipe', 'Prove in parallelo (sperimentale)', 'solo SDR / HDR 8 bit', 'Con la qualità per scena, le prove del tratto successivo girano mentre si codifica quello corrente (un solo encoder di prova accanto a quello finale): meno attesa. In HDR 10 bit non ha effetto (prove prima della codifica).')}
         ${opt('fcv-bgaudio', 'Test background con audio', 'su iOS 27 non tiene la decodifica', 'Riproduce un audio quasi muto per provare a far continuare la compressione con l\'app in background (controlli «In riproduzione»). Il log registra un battito al secondo e un riepilogo finale.')}
         ${opt('fcv-par2', 'Estrazione parallela', '~1,7× più veloce', 'Se un player sbaglia passa a 1 per pochi frame, poi torna al parallelo da solo.')}
         <div class="fcv-radios fcv-radios--2" role="radiogroup" aria-label="Player di estrazione">
@@ -504,7 +505,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
   function readSettings() {
     const v = (n) => root.querySelector(`input[name="${n}"]:checked`)?.value;
     const sdr = root.querySelector('input[name="fcv-mode"]')?.checked === false, mode = sdr ? 'sdr' : root.querySelector('input[name="fcv-bits"]')?.checked === false ? 'hdr8' : 'hdr', res = mode !== 'hdr' ? resSel() : 'orig'; // settings.mode = 'hdr' | 'hdr8' | 'sdr'; settings.res = 'orig' | 2160 | 1440 | 1080 | 720 | 540 | 480; downscale = alias di res 1080
-    return { mode, bitrateMbps: +v('fcv-br') || DEFAULTS.bitrateMbps, keyframeS: +v('fcv-kf') || DEFAULTS.keyframeS, audioMode: v('fcv-audio') || DEFAULTS.audioMode, bgAudio: !!v('fcv-bgaudio'), par2: !!v('fcv-par2'), par3: v('fcv-npar') === '3', sceneQ: !!v('fcv-sceneq'), // v0.39: anche in SDR / HDR veloce (prove a 8 bit)
+    return { mode, bitrateMbps: +v('fcv-br') || DEFAULTS.bitrateMbps, keyframeS: +v('fcv-kf') || DEFAULTS.keyframeS, audioMode: v('fcv-audio') || DEFAULTS.audioMode, bgAudio: !!v('fcv-bgaudio'), par2: !!v('fcv-par2'), par3: v('fcv-npar') === '3', sceneQ: !!v('fcv-sceneq'), trialPipe: !!v('fcv-trialpipe'), // v0.39: anche in SDR / HDR veloce (prove a 8 bit)
       res, downscale: res === 1080, apac: !!v('fcv-apac'), container: v('fcv-container') === 'mp4' ? 'mp4' : 'mov' };
   }
   function writeSettings(s) {
@@ -515,6 +516,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     if (s.par2 != null) { const c = root.querySelector('input[name="fcv-par2"]'); if (c) c.checked = !!s.par2; }
     set('fcv-npar', s.par3 ? 3 : 2);
     if (s.sceneQ != null) { const c = root.querySelector('input[name="fcv-sceneq"]'); if (c) c.checked = !!s.sceneQ; }
+    if (s.trialPipe != null) { const c = root.querySelector('input[name="fcv-trialpipe"]'); if (c) c.checked = !!s.trialPipe; }
     if (s.res != null || s.downscale != null) { st.wantRes = s.res != null ? s.res : s.downscale ? 1080 : 'orig'; buildRes(st.wantRes); }
     if (s.apac != null) { const c = root.querySelector('input[name="fcv-apac"]'); if (c) c.checked = !!s.apac; }
     if (s.container) set('fcv-container', s.container);
@@ -532,7 +534,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     R.hearts.innerHTML = Array.from({ length: 5 }, (_, i) => sprite(SPRITES[i < info.q ? 'heart' : 'heartEmpty'], { scale: 3 })).join('') + `<span class="px-sr">${info.q} su 5</span>`;
     R.kfHint.textContent = KF_INFO[kf] || '';
     if (st.qMode && st.queue) renderQueue();
-    R.advSum.textContent = `${st.settings.mode === 'sdr' ? 'SDR · ' : st.settings.mode === 'hdr8' ? 'HDR 8 bit · ' : ''}${kf}s · ${AUDIO_SHORT[am] || am}${st.settings.bgAudio ? ' · test bg' : ''}${st.settings.par2 ? ` · ${st.settings.par3 ? 3 : 2} player` : ''}${st.settings.sceneQ ? ' · qualità per scena' : ''}${st.settings.res !== 'orig' ? ` · ${st.settings.res}p` : ''}${st.settings.container === 'mp4' ? ' · MP4' : ' · MOV'}${st.file?.apac ? (st.settings.apac && am === 'copy' ? ' · spaziale' : ' · senza spaziale') : ''}${st.file?.meta && !st.file?.apac ? (st.settings.apac ? ' · metadati iPhone' : ' · senza metadati iPhone') : ''}`;
+    R.advSum.textContent = `${st.settings.mode === 'sdr' ? 'SDR · ' : st.settings.mode === 'hdr8' ? 'HDR 8 bit · ' : ''}${kf}s · ${AUDIO_SHORT[am] || am}${st.settings.bgAudio ? ' · test bg' : ''}${st.settings.par2 ? ` · ${st.settings.par3 ? 3 : 2} player` : ''}${st.settings.sceneQ ? ` · qualità per scena${st.settings.trialPipe ? ' (prove in parallelo)' : ''}` : ''}${st.settings.res !== 'orig' ? ` · ${st.settings.res}p` : ''}${st.settings.container === 'mp4' ? ' · MP4' : ' · MOV'}${st.file?.apac ? (st.settings.apac && am === 'copy' ? ' · spaziale' : ' · senza spaziale') : ''}${st.file?.meta && !st.file?.apac ? (st.settings.apac ? ' · metadati iPhone' : ' · senza metadati iPhone') : ''}`;
     updateEstimate();
   }
   const pixRatio = (s, f) => { const r = resApplies(s.res, f), sh = shortSide(f); if (r === 'orig' || !sh) return 1; const k = r / sh, w = (f.width || 0) * k, h = (f.height || 0) * k; return w && h ? Math.min(1, Math.pow((w * h) / (1920 * 1080), 0.75)) : 1; }; // v0.38: stessa regola dell'encoder (downscale.js resBitrateFactor): bitrate valido per il 1080p, scalato sotto
@@ -544,7 +546,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     const d = inf?.dur || f?.durationS, S = st.settings;
     learnBitrate({ mode: st.modeUsed, width: inf?.W || f?.width, height: inf?.H || f?.height, res: st.resUsed, downscale: st.dsUsed }, { outMB: r.outMB, sizeMB: r.inMB, durS: d, audioMode: S.audioMode, aacBps: inf ? inf.aacBps : f?.aacBps, apacBps: inf ? inf.apacBps : f?.apacBps, apac: S.apac });
   };
-  const predictTime = () => { const f = st.file; return f?.durationS ? estimateTimeS({ durS: f.durationS, fps: f.fps, audioMode: st.settings.audioMode, par2: parN(st.settings), width: f.width, height: f.height, sceneQ: st.settings.sceneQ, downscale: resApplies(st.settings.res, f) !== 'orig', mode: st.settings.mode, res: resApplies(st.settings.res, f) }) : null; };
+  const predictTime = () => { const f = st.file; return f?.durationS ? estimateTimeS({ durS: f.durationS, fps: f.fps, audioMode: st.settings.audioMode, par2: parN(st.settings), width: f.width, height: f.height, sceneQ: st.settings.sceneQ, trialPipe: st.settings.trialPipe, downscale: resApplies(st.settings.res, f) !== 'orig', mode: st.settings.mode, res: resApplies(st.settings.res, f) }) : null; };
   function updateEstimate() {
     if (st.qMode) { updateQueueEstimate(); return; }
     const d = st.file?.durationS, src = st.file?.sizeMB;
@@ -558,7 +560,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
       : `<span class="v">≈ ${fmtMB(est)} <small>MB</small></span>` + (pct != null ? ` <span class="save ${pct <= 0 ? 'bad' : ''}">(${pct > 0 ? '−' : '+'}${nf0.format(Math.abs(pct))} %)</span>` : '');
     const tt = predictTime();
     R.estT.innerHTML = `${vary ? '<small class="vary">variabile, circa</small>' : ''}<span class="v">≈ ${fmtTime(tt.s)} <small>m:ss</small></span>`;
-    R.estSrc.textContent = `Tempo: velocità ${tt.measured ? 'dalla tua ultima compressione' : 'stima'} (~${nf0.format(tt.fps)} fps${st.settings.par2 ? `, ${st.settings.par3 ? 3 : 2} player` : ', 1 player'})${vary ? `, ×${nf1.format(SCENE_TIME_FACTOR)} per le prove per scena` : ''}${resApplies(st.settings.res, st.file) !== 'orig' ? ` · uscita ${st.settings.res}p (estrazione dalla sorgente, peso in proporzione ai pixel)` : ''}.`;
+    R.estSrc.textContent = `Tempo: velocità ${tt.measured ? 'dalla tua ultima compressione' : 'stima'} (~${nf0.format(tt.fps)} fps${st.settings.par2 ? `, ${st.settings.par3 ? 3 : 2} player` : ', 1 player'})${vary ? `, ×${nf1.format(sceneTimeFactor(st.settings))} per le prove per scena${sceneTimeFactor(st.settings) !== SCENE_TIME_FACTOR ? ' (in parallelo: stima da misurare)' : ''}` : ''}${resApplies(st.settings.res, st.file) !== 'orig' ? ` · uscita ${st.settings.res}p (estrazione dalla sorgente, peso in proporzione ai pixel)` : ''}.`;
     R.estSrc.hidden = false;
     if (pct != null && pct < 10) {
       R.warn.hidden = false;
@@ -602,7 +604,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     const f = itemFile(it); if (!f) return null; const s = st.settings;
     const L = lightInfo(it, f);
     const mb = L?.keep ? f.sizeMB : estimateOutBytes({ durS: f.durationS, videoMbps: s.bitrateMbps, pixelRatio: pixRatio(s, f), audioMode: s.audioMode, aacBps: f.aacBps, apacBps: s.apac ? f.apacBps : 0 }) / 1048576;
-    const t = estimateTimeS({ durS: f.durationS, fps: f.fps, audioMode: s.audioMode, par2: parN(s), width: f.width, height: f.height, sceneQ: s.sceneQ, downscale: resApplies(s.res, f) !== 'orig', mode: s.mode, res: resApplies(s.res, f) });
+    const t = estimateTimeS({ durS: f.durationS, fps: f.fps, audioMode: s.audioMode, par2: parN(s), width: f.width, height: f.height, sceneQ: s.sceneQ, trialPipe: s.trialPipe, downscale: resApplies(s.res, f) !== 'orig', mode: s.mode, res: resApplies(s.res, f) });
     const mbL = !L?.keep && s.sceneQ ? Math.min(mb, predictLikelyMB(f, s) ?? mb) : mb;
     return { mb, mbL, s: L?.keep ? 0 : (t?.s ?? null), pct: f.sizeMB ? (1 - mb / f.sizeMB) * 100 : null, light: L };
   }

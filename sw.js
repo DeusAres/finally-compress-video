@@ -36,6 +36,7 @@ const VERSION = '0.39.6-20261129T013439Z';
   'app/lib/chime.js?v=0.39.6',
   'app/lib/pip.js?v=0.39.6',
   'app/lib/scenesearch.js?v=0.39.6',
+  'app/lib/trialpipe.js?v=0.39.6',
   'app/lib/origin.js?v=0.39.6',
   'app/lib/queue.js?v=0.39.6',
   'app/lib/queuestore.js?v=0.39.6',

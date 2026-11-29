@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 const mem = new Map();
 globalThis.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)) };
-const { estimateLikelyMB, learnBitrate, likelyVideoMbps, srcVideoBps, loadRatios, ratioKey, estimateOutBytes, BR_HIST_MAX } = await import('./estimate.js');
+const { estimateLikelyMB, learnBitrate, likelyVideoMbps, srcVideoBps, loadRatios, ratioKey, estimateOutBytes, BR_HIST_MAX, estimateTimeS, sceneTimeFactor, SCENE_TIME_FACTOR, PIPE_TIME_FACTOR } = await import('./estimate.js');
 const f = { sizeMB: 14.4, durS: 13.4, aacBps: 128000, apacBps: 0 }; // ≈ 8.6 Mbps sorgente
 const src = srcVideoBps(f), srcM = src / 1e6;
 assert.ok(srcM > 8 && srcM < 9, `sorgente ${srcM}`);
@@ -34,4 +34,9 @@ assert.notEqual(ratioKey({ mode: 'sdr', width: 3840, height: 2160 }), ratioKey({
 for (let i = 0; i < 20; i++) learnBitrate(hdr, { outMB: 6, ...f });
 assert.equal(loadRatios(hdr).length, BR_HIST_MAX);
 assert.equal(learnBitrate(hdr, { outMB: 0, ...f }), null);
+// v0.40 prove in parallelo: fattore ridotto (ipotesi) solo a 8 bit
+{ const o = { durS: 10, fps: 30, par2: 2, width: 1080, height: 1920, sceneQ: true };
+  const sd = estimateTimeS({ ...o, mode: 'sdr' }).s, sp = estimateTimeS({ ...o, mode: 'sdr', trialPipe: true }).s, hd = estimateTimeS({ ...o, mode: 'hdr' }).s, hp = estimateTimeS({ ...o, mode: 'hdr', trialPipe: true }).s;
+  assert.ok(sp < sd, `SDR con pipeline più veloce (${sp} < ${sd})`); assert.equal(hp, hd, 'HDR 10 bit: nessun effetto');
+  assert.equal(sceneTimeFactor({ trialPipe: true, mode: 'hdr8' }), PIPE_TIME_FACTOR); assert.equal(sceneTimeFactor({ trialPipe: true, mode: 'hdr' }), SCENE_TIME_FACTOR); }
 console.log('estimate.test OK');

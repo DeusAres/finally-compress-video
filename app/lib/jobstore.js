@@ -86,7 +86,10 @@ export async function discardJob() {
 export async function openJob(manifest, { fresh = false, done = manifest.doneCount || 0 } = {}) {
   if (fresh) await discardJob();
   const wk = opfsWorker(), call = wk.call;
-  const writeJson = (name, obj) => { const b = te.encode(JSON.stringify(obj)); return call({ op: 'writeFile', dir: DIR, name, data: b.buffer }, [b.buffer]); };
+  // v0.40: scritture JSON in serie (prove in parallelo: save() delle prove e finish() dei segmenti insieme → due SyncAccessHandle
+  // sullo stesso manifest.json fallirebbero, o il più vecchio arriverebbe per ultimo); JSON preso al momento della scrittura (stato più recente)
+  let jq = Promise.resolve();
+  const writeJson = (name, obj) => { const p = jq.then(() => { const b = te.encode(JSON.stringify(obj)); return call({ op: 'writeFile', dir: DIR, name, data: b.buffer }, [b.buffer]); }); jq = p.catch(() => {}); return p; };
   manifest.doneCount = fresh ? 0 : done;
   manifest.updated = Date.now();
   let dir;

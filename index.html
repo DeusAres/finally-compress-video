@@ -33,6 +33,7 @@ import { peekJob, discardJob, openJob, planSegments, segEnd, fileKey, sameFile, 
 import { startKeepAlive } from './app/lib/keepalive.js?v=0.39.6';
 import { unlock as chimeUnlock, askNotify, done as chimeDone, fail as chimeFail } from './app/lib/chime.js?v=0.39.6';
 import { createPip, pipSupported, pipClip } from './app/lib/pip.js?v=0.39.6';
+import { createTrialPipe, pipeDecision, pipeLine, PIPE } from './app/lib/trialpipe.js?v=0.39.6';
 import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE } from './app/lib/scenesearch.js?v=0.39.6';
 import { inspectMovie, judgeOrigin } from './app/lib/origin.js?v=0.39.6';
 import { newQueue, addItems, removeItem, retryItem, nextItem, matchFiles, restoreQueue, uniqueOutName, readyToSave, keepNames as queueKeep, itemLabel, queueStats, summaryLines, findItem, fmtPct, ST } from './app/lib/queue.js?v=0.39.6';
@@ -280,7 +281,7 @@ function beginSession(s, f) {
   running = true; cancelled = false; pipFile = f; dropPlayers(); seekInfo = { made: 0, renewed: 0 };
   // v0.21.1: prepara SUBITO (nel tap di Comprimi) il video della PiP: iOS non la avvia su un video senza dati o invisibile.
   try { if (pipSupported() && !(matchMedia('(display-mode: standalone)').matches || navigator.standalone === true)) { if (pip) { pip.stop(); } pip = makePip(f); pip.prepare(); } } catch (e) { log('PiP: preparazione fallita ' + (e?.message || e)); }
-  cfg = { bitrateMbps: +s?.bitrateMbps || 8, keyframeS: +s?.keyframeS || 4, audioMode: s?.audioMode || 'copy', bgAudio: !!s?.bgAudio, par2: !!s?.par2, par3: !!s?.par3, sceneQ: s?.sceneQ !== false, downscale: !!s?.downscale, apac: s?.apac !== false, container: s?.container === 'mp4' ? 'mp4' : 'mov',
+  cfg = { bitrateMbps: +s?.bitrateMbps || 8, keyframeS: +s?.keyframeS || 4, audioMode: s?.audioMode || 'copy', bgAudio: !!s?.bgAudio, par2: !!s?.par2, par3: !!s?.par3, sceneQ: s?.sceneQ !== false, trialPipe: !!s?.trialPipe, downscale: !!s?.downscale, apac: s?.apac !== false, container: s?.container === 'mp4' ? 'mp4' : 'mov',
     mode: s?.mode === 'sdr' || s?.mode === 'hdr8' ? s.mode : 'hdr', res: s?.res ?? 'orig' }; // v0.38: modalità SDR / HDR veloce 8 bit (app/lib/sdrpath.js) e risoluzione a scelta (lato corto)
   pipStat = { hiddenN: 0, hiddenMs: 0, hAt: 0, events: [], inAt: 0, fIn: 0, frames: 0, openMs: 0, tickAt: 0, tickF: 0 }; startPipWatch();
   // SINCRONO nel tap (gesto utente): l'audio di keep-alive deve partire prima di qualunque await.
@@ -469,7 +470,7 @@ async function runWith(input, { forceFresh = false } = {}) {
     const runStart = segStarts[doneSeg]; progFrame = runStart; hbRef = runStart; // nuovo run: azzera il riferimento dell'heartbeat
     vidRun = new AbortController(); if (document.hidden && !bgInt) bgInt = { at: Date.now(), seg: segsSaved }; if (document.hidden) vidRun.abort();
     // SDR: sorgente VideoDecoder + WebGPU (riparte dal keyframe che precede il segmento); nessun <video> di seek (la PiP resta a parte)
-    let video = null, sdrSrc = null;
+    let video = null, sdrSrc = null, trialSrc = null, pipe = null, trialsP = null; // v0.40: trialSrc/pipe = prove in parallelo
     if (sdr) { sdrSrc = await openSdrSource({ MB, track: vt, tonemap: !hdr8, plan: CP, pqPeak: pqPeakNits(srcHdrBoxes), log: (t, c) => log(`[${clock()}] ${MODE}: ${t}`, c), diag: () => mediaDiagLine('decoder sorgente fallito') }); if (vidRun.signal.aborted) throw Object.assign(new Error('interrotto: pagina in background'), { name: 'BackgroundInterrupt' }); }
     else { video = await openPlayer(0, vidRun.signal); cur.video = video; }
     let xs = []; // v0.37: player di seek aggiuntivi (1 con «2 player», 2 con «3 player (sperimentale)»)
@@ -524,8 +525,21 @@ async function runWith(input, { forceFresh = false } = {}) {
       const plan = planSceneSegments(frames, segStarts, bitrate); job.manifest.scene ||= {};
       const todo = plan.filter((p) => p.k >= doneSeg && !job.manifest.scene[p.k]).length;
       sceneShare = todo ? (1 - 1 / SCENE.timeFactor) * todo / Math.max(1, nSeg - doneSeg) : 0; // quota della barra «Video» dedicata alle prove (0.6/1.6, research/12 §12)
+      // v0.40 «prove in parallelo» (sperimentale, trialpipe.js): prova k+1 durante la codifica k. Solo a 8 bit: le prove leggono da una SECONDA
+      // istanza di openSdrSource (decoder sorgente proprio, strategia d'avvio a metà file imparata da sola); in HDR 10 bit resta spenta.
+      const pd = pipeDecision({ enabled: !!cfg.trialPipe, sceneQ, sdr, todo, keepCheck: doneSeg === 0 && !dsOn, plan, saved: job.manifest.scene, srcBps: srcVBps });
+      if (cfg.trialPipe && pd.why) log(`[${clock()}] prove in parallelo: non usate (${pd.why})`);
+      if (pd.on) {
+        try { trialSrc = await openSdrSource({ MB, track: vt, tonemap: !hdr8, plan: CP, pqPeak: pqPeakNits(srcHdrBoxes), log: (t, c) => log(`[${clock()}] ${MODE} (prove): ${t}`, c), diag: () => mediaDiagLine('decoder sorgente delle prove fallito') }); }
+        catch (e) { if (['BackgroundInterrupt', 'Cancelled'].includes(e?.name)) throw e; trialSrc = null; log(`[${clock()}] prove in parallelo: secondo decoder sorgente non disponibile (${e?.name || 'Error'}: ${e?.message || e}) → prove prima della codifica`, 'warn'); }
+        if (trialSrc) {
+          pipe = createTrialPipe({ from: doneSeg, has: (k) => job.manifest.scene[k] || null, now: () => performance.now() });
+          log(`[${clock()}] prove in parallelo: attive (2 sessioni VT max: ${PIPE.maxTrialEnc} encoder di prova accanto all'encoder finale, bitrate di prova in sequenza; 2 decoder sorgente)`, 'setup');
+        }
+      }
+      if (pipe) sceneShare = 0; // barra: la codifica copre le prove (solo la prima resta in serie)
       if (todo) log(`[${clock()}] qualità per scena: prove su ${todo} segmenti (finestra ~${SCENE.trialSec} s al centro, 1–2 bitrate in parallelo con misura in diretta, VMAF stimato ≥ 88 + guardia p5), limite ${cfg.bitrateMbps} Mbps`);
-      const trialFrames = sdr ? (a, b) => sdrSrc.frames(frames.slice(a, b).map((f) => ({ ts: Math.round(f.ts * 1e6), dur: Math.round(f.dur * 1e6) })), newStats(), vidRun.signal, { width: outW, height: outH })
+      const trialFrames = sdr ? (a, b) => (trialSrc || sdrSrc).frames(frames.slice(a, b).map((f) => ({ ts: Math.round(f.ts * 1e6), dur: Math.round(f.dur * 1e6) })), newStats(), vidRun.signal, { width: outW, height: outH })
         : (a, b) => {
         const list = frames.slice(a, b).map((f) => ({ ts: Math.round(f.ts * 1e6), dur: Math.round(f.dur * 1e6) })), st = newStats();
         // v0.36.3: nelle prove un frame non verificabile (dopo i nuovi seek; senza ricreare il player) è consegnato SEGNATO ed escluso dalla metrica
@@ -543,7 +557,7 @@ async function runWith(input, { forceFresh = false } = {}) {
         return { ...e, encode: (f, k) => { try { e.encode(f, k); } catch (x) { throw got ? x : dsWrap(x, 'prova: encode()'); } } };
       };
       const deps = createTrialDeps({ W: sdr ? outW : W, H: sdr ? outH : H, frames, frameSource: trialFrames, skipFrame: isUnverified, makeEncoder: makeTrialEnc, encW: outW, encH: outH, framerate,
-        players: () => (parTrialOff ? 1 : nP()),
+        players: () => (parTrialOff ? 1 : nP()), maxEnc: () => (pipe?.encoding ? PIPE.maxTrialEnc : Infinity), // v0.40: accanto all'encoder finale
         log: (t) => log(`[${clock()}] ${t}`), diag: () => mediaDiagLine('decoder di prova fallito'), // v0.39.1: ripieghi e diagnostica del decoder di prova
         live: (() => { try { return localStorage.getItem('fcv.sceneLive') !== '0'; } catch { return true; } })(), // v0.35 misura in diretta; '0' = A/B di debug (misura dopo, come v0.34)
         verifyOutput: dsOn && !sdr ? (c) => { if (!c?.description) throw dsError('prova: decoderConfig senza description'); return dsCheck(c.description, 'prova'); } : undefined,
@@ -572,18 +586,25 @@ async function runWith(input, { forceFresh = false } = {}) {
           { const nv = wr.findIndex((r, p) => p > 0 && !r.ok && !r.skipped); if (nv > 0) { parTrialOff = true; log(`[${clock()}] ⚠️ player ${nv + 1} non verificato dopo il riscaldamento → 1 player per le prove; la codifica finale riprova con ${nP()} player`); } }
         } catch (e) { if (['BackgroundInterrupt', 'Cancelled', 'DownscaleError'].includes(e?.name)) throw e; log(`[${clock()}] prove: riscaldamento non riuscito (${e?.message || e}), proseguo`); }
       }
-      await runSceneSearch({ plan, from: doneSeg, saved: job.manifest.scene, deps, ceiling: bitrate,
+      const search = (extra = {}) => runSceneSearch({ plan, from: doneSeg, saved: job.manifest.scene, deps, ceiling: bitrate,
         // v0.36.2: SeekTimeout qui = player bloccato anche dopo averlo ricreato → non si assorbe come «prova fallita» (bitrate al limite
         // per tutte le scene, come nella voce 3 del log v0.36.1): risale a exportCurrent, che riprova la voce con player nuovi
         isFatal: (e) => e?.name === 'BackgroundInterrupt' || e?.name === 'Cancelled' || e?.name === 'DownscaleError' || isSeekTimeout(e) || cancelled || !!vidRun?.signal.aborted,
         save: async (k, rec) => { job.manifest.scene[k] = rec; await job.save(); },
         check: async () => { checkCancel(); await whenVisible(); },
         log: (t) => log(`[${clock()}] ${t}`),
-        onProgress: (i, n) => { setProg('video', sceneShare * i / n, `prove ${i}/${n}`); ui.setProgNote(`Qualità per scena: prove ${i}/${n} (poi la codifica). ${i < n ? 'Tieni l\'app aperta e lo schermo acceso.' : ''}`); } });
-      if (todo) { log(`[${clock()}] prove per scena completate in ${((performance.now() - t0) / 1000).toFixed(1)} s (questa run)`); ui.setProgNote(''); }
+        onProgress: (i, n) => { if (pipe) { if (!pipe.encoding) setProg('video', 0, `prima prova per scena`); return; } setProg('video', sceneShare * i / n, `prove ${i}/${n}`); ui.setProgNote(`Qualità per scena: prove ${i}/${n} (poi la codifica). ${i < n ? 'Tieni l\'app aperta e lo schermo acceso.' : ''}`); }, ...extra });
+      if (pipe) { // prova del primo segmento da fare, poi la codifica; le altre prove girano accanto (gate) e la codifica le attende (ready)
+        trialsP = search({ gate: (k) => pipe.gate(k), save: async (k, rec) => { job.manifest.scene[k] = rec; await job.save(); pipe.put(k, rec); } })
+          .then(() => pipe.done(), (e) => { pipe.fail(e); throw e; });
+        trialsP.catch(() => {}); // l'errore arriva alla codifica tramite pipe.ready / pipe.error
+        await pipe.ready(doneSeg);
+        log(`[${clock()}] prove in parallelo: prova del segmento ${doneSeg + 1} pronta in ${((performance.now() - t0) / 1000).toFixed(1)} s, parte la codifica (le prove seguenti accanto)`);
+      } else await search();
+      if (todo && !pipe) { log(`[${clock()}] prove per scena completate in ${((performance.now() - t0) / 1000).toFixed(1)} s (questa run)`); ui.setProgNote(''); }
       segT = (k) => job.manifest.scene[k]?.b || caps[k] || bitrate;
       // v0.38.9: «già leggero» dopo le prove (solo se nessun segmento è ancora codificato): media scelta ≥ 0.9 × sorgente → risparmio < 10 %
-      if (doneSeg === 0 && !dsOn) {
+      if (doneSeg === 0 && !dsOn && !pipe) { // con la pipeline «si comprime» è già certo (pipeDecision: media dei tetti < soglia)
         const wt = worthAfterTrials(plan.map((p) => job.manifest.scene[p.k]), plan, srcVBps);
         if (wt.keep) {
           const m = `già leggero: le prove scelgono in media ${(wt.mean / 1e6).toFixed(2)} Mbps = ${wt.ratio.toFixed(2)} × video sorgente ${(srcVBps / 1e6).toFixed(2)} Mbps (≥ ${SCENE.trialKeepRatio}: risparmio < ${Math.round((1 - SCENE.trialKeepRatio) * 100)} %) → non conviene ricomprimere, tenuto l'originale (nessun file prodotto)`;
@@ -660,6 +681,7 @@ async function runWith(input, { forceFresh = false } = {}) {
         }
       } }); } catch (e) { throw dsWrap(e, 'configure()'); }
     cur.enc = enc; let i = 0, s = doneSeg; const tE = performance.now();
+    if (pipe) pipe.started(doneSeg); // codifica del primo segmento ‖ prova del successivo
     setProg('video', vfrac(runStart / NF), `frame ${runStart}/${NF}`);
     // frame confirmation is MANDATORY: without waiting for the presented frame (rVFC) after 'seeked',
     // Safari often returns the previous frame (measured: alternating 33/22 dB PSNR, VMAF 43–53). v0.13.
@@ -673,8 +695,11 @@ async function runWith(input, { forceFresh = false } = {}) {
         onFallback: (why, o) => { if (o.final) parOff = true; log(`[${clock()}] ⚠️ estrazione parallela: ${why} → ${o.final ? 'passo a 1 player per il resto del job' : `1 player per ${REJOIN_AFTER} frame, poi torno a più player`}`); },
         onRejoin: (o) => log(`[${clock()}] estrazione: di nuovo ${o.players} player dal frame ${o.at}`) })
       : seekFrames(video, srcFrames, (vstats.players = [vstats], vstats), vidRun.signal, { reopen, onReopen, budget: badBudget, base: runStart });
+    try {
     for await (const vf of gen) {
       const k = runStart + i; while (k >= segEnd(segStarts, s, NF)) s++;
+      if (pipe?.error) { vf.close(); throw pipe.error; } // errore fatale delle prove (es. annullamento): si ferma anche la codifica
+      if (s !== inSeg && pipe) { try { await pipe.ready(s); } catch (e) { vf.close(); throw e; } pipe.started(s); } // v0.40: aspetta la prova di s, apre quella di s+1
       if (s !== inSeg) { inSeg = s; const c = rc.configured(s); if (Math.abs(c - curBr) > curBr * 0.005) { curBr = c; enc.setBitrate(curBr); job.manifest.encBitrate = curBr; } } // nuovo target: configure PRIMA del keyframe del segmento
       // keyframe forzato a inizio segmento (segmento decodificabile da solo → riprendibile); dentro il segmento la scelta dell'utente
       try { if (encErr || cancelled) throw encErr || cancelErr(); enc.encode(vf, (k - segStarts[s]) % keyEvery === 0); } catch (e) { throw dsWrap(e, 'encode()'); } finally { vf.close(); } // sempre chiuso
@@ -690,6 +715,8 @@ async function runWith(input, { forceFresh = false } = {}) {
     if (encErr) throw encErr;
     setProg('video', 1, 'chiusura encoder');
     try { await enc.flush(); } catch (e) { throw dsWrap(e, 'flush()'); }
+    } finally { if (pipe) { pipe.end(); pipe.fail(Object.assign(new Error('codifica terminata'), { name: 'PipeStop' })); await trialsP?.catch(() => {}); } } // nessuna prova sopravvive alla codifica
+    if (pipe) log(`[${clock()}] ${pipeLine(pipe.stats)}`, 'summary');
     if (encErr) throw encErr; if (dsOn && !dsVerified) throw dsError('nessun pacchetto prodotto dall\'encoder (flush senza output)');
     enc.close(); cur.enc = null; if (cur.video) releaseVideoElement(cur.video); cur.video = null; for (const x of cur.xs) releaseVideoElement(x); cur.xs = []; vidRun = null; await wq; if (encErr) throw encErr;
     job0Br = curBr;

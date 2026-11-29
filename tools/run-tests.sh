@@ -19,6 +19,7 @@ run node app/lib/thumb.test.mjs
 run node app/lib/origin.test.mjs
 run node --test app/lib/ratecontrol.test.mjs
 run node --test app/lib/scenesearch.test.mjs
+run node --test app/lib/trialpipe.test.mjs
 run node --test app/lib/queue.test.mjs
 run node --test app/lib/storage.test.mjs
 run node app/ui/estimate.test.mjs

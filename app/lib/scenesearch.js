@@ -192,7 +192,8 @@ export function lumaU8FromRGBA(px, width, height, [kr, kg, kb] = [0.2126, 0.7152
  * save(k, rec): persiste il record (manifest). check(): attesa primo piano / annullo tra un segmento e l'altro.
  * Ritorna i record per tutti i segmenti (null per quelli < from senza record).
  */
-export async function runSceneSearch({ plan, from = 0, saved = {}, deps, ceiling, opts = {}, isFatal = () => false, save = async () => {}, check = async () => {}, log = () => {}, onProgress = () => {}, now = () => Date.now() }) {
+export async function runSceneSearch({ plan, from = 0, saved = {}, deps, ceiling, opts = {}, isFatal = () => false, save = async () => {}, check = async () => {}, log = () => {}, onProgress = () => {}, now = () => Date.now(), gate = async () => {} }) {
+  // v0.40 gate(k): «prove in parallelo» (trialpipe.js) — la prova k aspetta che la codifica finale sia entrata nel segmento k−1
   const recs = plan.map((s, k) => saved[k] || null); let fails = 0, off = false;
   const capOf = (seg) => Math.min(ceiling, seg.cap ?? ceiling), cs = (seg) => (capOf(seg) < ceiling ? { cs: 1 } : {});
   const sk = skipTracker(opts);
@@ -201,7 +202,7 @@ export async function runSceneSearch({ plan, from = 0, saved = {}, deps, ceiling
   const tAll = now();
   for (const seg of plan) {
     if (seg.k < from || recs[seg.k]) { if (recs[seg.k]) sk.see(seg, recs[seg.k]); continue; }
-    await check();
+    await check(); await gate(seg.k);
     const t0 = now(), cap = capOf(seg); let rec;
     if (off) rec = { ...fallbackRecord(cap, 'prove disattivate dopo errori ripetuti', 0), why: 'off', ...cs(seg) };
     else if (sk.skip(seg)) { rec = { b: cap, why: 'skipped', pts: [], est: null, ms: 0, ...cs(seg) }; if (!sk.said) { sk.said = true; log(`prove saltate da qui per i segmenti con bitrate sorgente simile (entro ×${opts.skipSim ?? SCENE.skipSim} di ${mb(sk.ref())} Mbps): ${opts.skipAfter ?? SCENE.skipAfter} segmenti di fila già al limite con VMAF stimato < ${(opts.targetVmaf ?? SCENE.targetVmaf) - (opts.skipGap ?? SCENE.skipGap)} → uso il limite`); } }
@@ -349,7 +350,7 @@ export function trialDecFailLine({ e, where, st, cfg, chunk, extra = '' }) {
  * la diretta si spegne per il resto del job.
  */
 export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => false, makeEncoder, colorSpace, stride = SCENE.stride, factor = SCENE.factor, onStat = () => {}, encW = W, encH = H, framerate, verifyOutput,
-  makeDecoder = (init) => new VideoDecoder(init), live = true, now = () => performance.now(), players = () => 0, lumaFn = null, gpuLumaFn = null, decodeFn = decodeChunks,
+  makeDecoder = (init) => new VideoDecoder(init), live = true, maxEnc = () => Infinity, now = () => performance.now(), players = () => 0, lumaFn = null, gpuLumaFn = null, decodeFn = decodeChunks,
   log = () => {}, diag = () => '' }) {
   // «Riduci a 1080p»: W×H = frame nativi (4K), encW×encH = dimensioni dell'encoder. La luma si prende SEMPRE a 1/factor di encW×encH:
   // sorgente 4K (drawImage ridimensiona) e frame decodificato 1080p finiscono nella stessa griglia → confronto a risoluzione comune.
@@ -434,6 +435,9 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
   return {
     /** encodeTrial(w, rates, {stream}) → [{bitrate, requested, bytes, encoded, dbs?}] (dbs = misura in diretta riuscita). */
     async encodeTrial(w, rates, { stream = [] } = {}) {
+      // v0.40 «prove in parallelo»: accanto all'encoder finale al massimo maxEnc() encoder di prova (VT, research/16) → bitrate in sequenza
+      const lim = Math.max(1, maxEnc() || 1);
+      if (rates.length > lim) { const all = []; for (let i = 0; i < rates.length; i += lim) all.push(...await this.encodeTrial(w, rates.slice(i, i + lim), { stream: stream.slice(i, i + lim) })); return all; }
       const key = keyOf(w), capture = !cache.has(key), src = capture ? [] : cache.get(key);
       let durS = 0; for (let i = w.startIdx; i < w.endIdx; i++) durS += frames[i].dur;
       const outs = rates.map((r, i) => ({ r, chunks: [], bytes: 0, config: null, err: null, enc: null, live: stream[i] && liveOn ? startLive(src) : null }));
