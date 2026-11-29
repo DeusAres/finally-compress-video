@@ -6,8 +6,8 @@
 //   seg-NNNN.json   {k, n, bytes, rpu, packets:[{ts,dur,type,offset,size}]}  (ts/dur in seconds, output timeline)
 // A segment counts as done only when the manifest says so AND its index + binary size agree (verifiedDone).
 // Writes go through the SyncAccessHandle worker (opfs-worker.js): no packet is kept in RAM after its write is acked.
-import { opfsWorker } from './opfs.js?v=0.40.2';
-import { ledger, STATE } from './storage.js?v=0.40.2';
+import { opfsWorker } from './opfs.js?v=0.40.3';
+import { ledger, STATE } from './storage.js?v=0.40.3';
 
 export const JOB_VERSION = 1;
 const DIR = ['jobs', 'current'];
@@ -39,6 +39,19 @@ export function planSegments(nFrames, fps, keyEvery, { targetS = 5, maxS = 6 } =
   // a very short tail (< 1/3 segment) is merged into the previous segment
   if (starts.length > 1 && nFrames - starts[starts.length - 1] < len / 3) starts.pop();
   return starts;
+}
+/**
+ * Intervallo keyframe «Automatico» (v0.40.3), in fotogrammi: quello medio della sorgente (fotogrammi / pacchetti key),
+ * ripiego 2 s se non leggibile (< 2 key); limitato a [0.5 s, 120 fotogrammi] (60 se i pixel superano 1.5 × 1080p).
+ * Restituisce { keyEvery, srcS (null se non letto), fromSource }.
+ */
+export function autoKeyEvery({ nKeys = 0, nFrames, fps, width = 0, height = 0 }) {
+  fps = fps > 0 ? fps : 60;
+  const srcFr = nKeys >= 2 && nFrames > 0 ? nFrames / nKeys : 0;
+  const want = srcFr > 0 ? srcFr : 2 * fps;
+  const big = width * height > 1.5 * 1920 * 1080;
+  const lo = Math.max(1, Math.round(0.5 * fps)), hi = Math.max(lo, big ? 60 : 120);
+  return { keyEvery: Math.min(hi, Math.max(lo, Math.round(want))), srcS: srcFr > 0 ? srcFr / fps : null, fromSource: srcFr > 0 };
 }
 export const segEnd = (starts, k, nFrames) => (k + 1 < starts.length ? starts[k + 1] : nFrames);
 
