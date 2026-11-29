@@ -3,7 +3,7 @@
 // di k+1 aspetta il record della prova k+1. Le prove restano quelle di runSceneSearch (stessi ripieghi, salti, record nel manifest):
 // questo modulo fornisce solo il «cancello» (gate) che runSceneSearch attende prima di ogni segmento e l'attesa (ready) dell'encoder.
 // Parte pura: test in app/lib/trialpipe.test.mjs.
-import { worthAfterTrials } from './scenesearch.js?v=0.40.4';
+import { worthAfterTrials } from './scenesearch.js?v=0.41.0';
 
 // Ipotesi (da misurare sul device, riga «prove in parallelo: …» del log): con la pipeline il tempo totale ≈ 1.3 × la sola codifica
 // invece di 1.6 (SCENE.timeFactor). SDR IMG_1631 13 s: prove 1.7 s + codifica 1.6 s; con 1 solo encoder di prova accanto alla finale

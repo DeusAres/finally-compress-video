@@ -1,11 +1,11 @@
 // UI pixel art di finally-compress-video. Contratto: app/ui/README.md.
 // mountUI(root, handlers) → { setBusy, setDefaults, getSettings, setSaveMessage, reset } (+ coda v0.36: setQueueMode, setQueue, …)
-import { bus } from './bus.js?v=0.40.4';
-import { sprite, SPRITES } from './sprite.js?v=0.40.4';
-import { makeThumb } from './../lib/thumb.js?v=0.40.4';
-import { createLogStore } from './logstore.js?v=0.40.4';
-import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.40.4';
-import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.40.4';
+import { bus } from './bus.js?v=0.41.0';
+import { sprite, SPRITES } from './sprite.js?v=0.41.0';
+import { makeThumb } from './../lib/thumb.js?v=0.41.0';
+import { createLogStore } from './logstore.js?v=0.41.0';
+import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.41.0';
+import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.41.0';
 
 const BITRATES = [4, 6, 8, 10, 12, 14];
 const KEYFRAMES = ['auto', 1, 2, 4, 10];
@@ -405,6 +405,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
   function setBusy(b) {
     st.busy = !!b; if (!b) { st.pipOn = false; setTimeout(() => thumbPump(), 0); } updatePip();
     root.dataset.busy = String(st.busy);
+    root.querySelectorAll('button[data-act="compare"]').forEach((i) => { i.disabled = st.busy; });
     root.querySelectorAll('.fcv-step-set input, [data-ref^="input"]').forEach((i) => { i.disabled = st.busy; });
     syncGo(); syncStorage();
     if (st.busy) {
@@ -652,6 +653,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     else if (it.status === 'errore') stTxt = `<b class="fcv-q-badge" data-k="bad">Errore</b> <span class="fcv-q-err">${esc(it.error || '')}</span>`;
     else if (it.status === 'annullata') stTxt = '<b class="fcv-q-badge" data-k="off">Annullata</b>';
     if (it.status === 'fatto' && it.hasOut) act += it.saved ? `<button class="px-btn" type="button" data-act="save" data-id="${it.id}">Salvato ✓ · salva ancora</button>` : `<button class="px-btn px-btn--ok" type="button" data-act="save" data-id="${it.id}">Salva nelle Foto</button>`;
+    if (it.status === 'fatto' && it.hasOut && it.hasFile && r && !r.kept) act += `<button class="px-btn" type="button" data-act="compare" data-id="${it.id}"${st.busy ? ' disabled title="Disponibile a fine esportazione"' : ''}>Confronta</button>`;
     if ((it.status === 'errore' || it.status === 'annullata')) act += `<button class="px-btn" type="button" data-act="retry" data-id="${it.id}">Riprova</button>`;
     const L = p?.light, light = L?.keep ? `<p class="fcv-q-st"><b class="fcv-q-badge" data-k="off">Già leggero</b> <span class="fcv-q-res">verrà tenuto l'originale (${nf1.format(L.srcMbps)} Mbps ≤ ${SCENE.keepRatio}× ${st.settings.bitrateMbps})${L.hint && L.pct > 0 ? ` · a ${L.hint} Mbps: ≈ −${nf0.format(L.pct)} %` : ''}</span></p>` : '';
     const est = L?.keep ? `<p class="fcv-q-est">→ = originale · ${fmtMB(p.mb)} MB</p>${light}` : p ? `<p class="fcv-q-est">→ ≈ ${fmtMB(vary ? p.mbL : p.mb)} MB${vary ? ` (≤ ${fmtMB(p.mb)} MB)` : ''}${p.pct != null ? ` (${p.pct > 0 ? '−' : '+'}${nf0.format(Math.abs(vary ? (1 - p.mbL / (p.mb / (1 - p.pct / 100))) * 100 : p.pct))} %)` : ''} · ≈ ${fmtTime(p.s)}</p>` : isPending(it) && !inf && it.hasFile ? '<p class="fcv-q-est">lettura…</p>' : '';
@@ -690,6 +692,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     const b = e.target.closest('button[data-act]'); if (!b) return;
     const id = +b.dataset.id, it = st.queue?.items.find((x) => x.id === id), act = b.dataset.act;
     if (act === 'save') handlers.onQueueSave?.(id);
+    else if (act === 'compare') { if (!st.busy) handlers.onCompare?.(id); }
     else if (act === 'retry') handlers.onQueueRetry?.(id);
     else if (act === 'rm') {
       if (it?.status === 'fatto' && it.hasOut && !it.saved && !confirm(`Il video compresso «${it.name}» non è ancora salvato nelle Foto. Toglierlo dalla coda e perderlo?`)) return;
