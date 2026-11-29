@@ -1,6 +1,6 @@
 // Post-processing of the MP4 produced by Mediabunny (fastStart:false => moov AFTER mdat, so growing/shrinking
 // boxes inside moov never moves mdat and chunk offsets (stco/co64) stay valid).
-import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.39.6';
+import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.40.1';
 
 const fourccBytes = (s) => [s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)];
 function concat(parts) {
@@ -143,7 +143,7 @@ export function moveUdtaMetaToMoov(moovBytes) {
  * (moov/udta/meta of Mediabunny is removed; udta dropped if empty). srcMoov/outMoov are moov boxes.
  * Missing source boxes are simply not copied.
  */
-export function copySourceMetadata(srcMoov, outMoov) {
+export function copySourceMetadata(srcMoov, outMoov, fallbackMs = 0) {
   assertMoov(srcMoov); assertMoov(outMoov);
   const srcMeta = findBox(srcMoov, ['moov', 'meta']);
   const srcTrakMeta = findBox(srcMoov, ['moov', videoTrak, 'meta']);
@@ -168,7 +168,85 @@ export function copySourceMetadata(srcMoov, outMoov) {
     out = editAt(out, ['moov', videoTrak], (trak) =>
       rebuild(trak, (kids) => [...kids.filter((k) => k.type !== 'meta'), { type: 'meta', bytes: srcTrakMetaBytes }]));
   }
+  return copySourceDates(srcMoov, out, fallbackMs);
+}
+
+// ---- v0.39.7: date/ora originali (anche per video non registrati dall'iPhone) ------------------------------------------
+const MAC_EPOCH = 2082844800; // secondi tra 1904-01-01 e 1970-01-01
+/** Legge (creation, modification) in secondi Mac di mvhd/tkhd/mdhd (box con header a `b.start+b.hdr`); offset dei campi dopo ver/flags. */
+function timesOf(buf, box) {
+  const p = box.start + box.hdr, dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (buf[p] === 1) return { v1: true, p: p + 4, c: Number(dv.getBigUint64(p + 4)), m: Number(dv.getBigUint64(p + 12)) };
+  return { v1: false, p: p + 4, c: dv.getUint32(p + 4), m: dv.getUint32(p + 8) };
+}
+function setTimes(buf, box, c, m) { // modifica sul posto la copia `buf`; falso se non entra (box v0, valore > 32 bit)
+  const t = timesOf(buf, box), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (t.v1) { dv.setBigUint64(t.p, BigInt(c)); dv.setBigUint64(t.p + 8, BigInt(m)); return true; }
+  if (c > 0xffffffff || m > 0xffffffff) return false;
+  dv.setUint32(t.p, c); dv.setUint32(t.p + 4, m); return true;
+}
+const validMac = (c) => c > MAC_EPOCH + 86400; // 0 o epoca 1904/1970 = non valida
+/** Secondi Mac -> ISO 8601 UTC ('2026-11-29T01:49:58Z'). */
+const macToIso = (c) => new Date((c - MAC_EPOCH) * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
+/** Data della sorgente in secondi Mac: mvhd.creation_time, poi tkhd/mdhd del video, poi fallbackMs (File.lastModified), poi 0. */
+export function sourceCreationMac(srcMoov, fallbackMs = 0) {
+  const root = parseBoxes(srcMoov)[0], mv = kidOf(srcMoov, root, 'mvhd');
+  const cands = [];
+  if (mv) cands.push(timesOf(srcMoov, mv).c);
+  for (const tr of kidsOf(srcMoov, root).filter((b) => b.type === 'trak')) {
+    const tk = kidOf(srcMoov, tr, 'tkhd'), md = kidOf(srcMoov, tr, 'mdia'), mh = md && kidOf(srcMoov, md, 'mdhd');
+    if (tk) cands.push(timesOf(srcMoov, tk).c); if (mh) cands.push(timesOf(srcMoov, mh).c);
+  }
+  const ok = cands.find(validMac);
+  return ok || (fallbackMs > 0 ? Math.floor(fallbackMs / 1000) + MAC_EPOCH : 0);
+}
+/**
+ * creation_time/modification_time di mvhd, tkhd, mdhd dalla sorgente all'uscita (video->video, n-esima traccia audio->audio).
+ * Sorgente senza data valida: fallbackMs (File.lastModified) se dato, altrimenti l'uscita resta com'è.
+ */
+export function copySourceDates(srcMoov, outMoov, fallbackMs = 0) {
+  const out = outMoov.slice(), sRoot = parseBoxes(srcMoov)[0], oRoot = parseBoxes(out)[0];
+  const fb = fallbackMs > 0 ? Math.floor(fallbackMs / 1000) + MAC_EPOCH : 0;
+  const pick = (s) => (s && validMac(s.c) ? s : (fb ? { c: fb, m: fb } : null));
+  const apply = (sBox, oBox) => { if (!sBox || !oBox) return; const t = pick(timesOf(srcMoov, sBox)); if (t) setTimes(out, oBox, t.c, validMac(t.m) ? t.m : t.c); };
+  apply(kidOf(srcMoov, sRoot, 'mvhd'), kidOf(out, oRoot, 'mvhd'));
+  const traks = (buf, root) => kidsOf(buf, root).filter((b) => b.type === 'trak');
+  const sT = traks(srcMoov, sRoot), oT = traks(out, oRoot), used = new Set();
+  for (const ot of oT) {
+    const h = handlerOf(out, ot);
+    const st = sT.find((t) => !used.has(t) && handlerOf(srcMoov, t) === h);
+    if (!st) continue;
+    used.add(st);
+    apply(kidOf(srcMoov, st, 'tkhd'), kidOf(out, ot, 'tkhd'));
+    const sm = kidOf(srcMoov, st, 'mdia'), om = kidOf(out, ot, 'mdia');
+    if (sm && om) apply(kidOf(srcMoov, sm, 'mdhd'), kidOf(out, om, 'mdhd'));
+  }
   return out;
+}
+/** Valori (stringa) delle chiavi di moov/meta (QuickTime mdta): nomi presenti. */
+function metaKeyNames(moov) {
+  const keys = findBox(moov, ['moov', 'meta', 'keys']); if (!keys) return [];
+  const dv = new DataView(moov.buffer, moov.byteOffset, moov.byteLength), n = dv.getUint32(keys.start + keys.hdr + 4), res = [];
+  let off = keys.start + keys.hdr + 8;
+  for (let i = 0; i < n && off + 8 <= keys.end; i++) { const sz = dv.getUint32(off); res.push(new TextDecoder().decode(moov.subarray(off + 8, off + sz))); off += sz; }
+  return res;
+}
+/** Se manca moov/meta (nessuna chiave) ne crea uno vuoto (hdlr mdta + keys + ilst) pronto per setMetaString. */
+function ensureMeta(moov) {
+  if (findBox(moov, ['moov', 'meta', 'keys'])) return moov;
+  const z = (n) => new Uint8Array(n), te = new TextEncoder();
+  const meta = makeBox('meta', makeBox('hdlr', z(8), te.encode('mdta'), z(12), z(1)), makeBox('keys', z(8)), makeBox('ilst'));
+  return rebuild(moov, (kids) => [...kids.filter((k) => k.type !== 'meta'), { type: 'meta', bytes: meta }]);
+}
+/**
+ * Garantisce com.apple.quicktime.creationdate nel moov di uscita (Foto ordina per questa data): se la sorgente non la ha
+ * (video non della fotocamera) la ricava da mvhd.creation_time (UTC, 'Z'), poi tkhd/mdhd, poi fallbackMs (File.lastModified).
+ */
+export function ensureCreationDate(srcMoov, outMoov, fallbackMs = 0) {
+  if (metaKeyNames(outMoov).includes('com.apple.quicktime.creationdate')) return outMoov;
+  const c = srcMoov ? sourceCreationMac(srcMoov, fallbackMs) : (fallbackMs > 0 ? Math.floor(fallbackMs / 1000) + MAC_EPOCH : 0);
+  if (!c) return outMoov;
+  return setMetaString(ensureMeta(outMoov), 'com.apple.quicktime.creationdate', macToIso(c));
 }
 
 /**
@@ -381,8 +459,9 @@ export function sourceFtypPatch(srcHead, outHead) {
  * source metadata (moov/meta + video trak meta) -> dvcC/dvvC in hvc1 -> UTF-8 strings in moov/meta ->
  * entryBoxes (mdcv/clli) in hvc1 -> (quickTime) alignToQuickTime. Returns {moov, changes}.
  */
-export function finishMoov(srcMoov, moov, { dvBox = null, entryBoxes = [], strings = {}, quickTime = false, audioCopied = false } = {}) {
-  let x = srcMoov ? copySourceMetadata(srcMoov, moov) : moov;
+export function finishMoov(srcMoov, moov, { dvBox = null, entryBoxes = [], strings = {}, quickTime = false, audioCopied = false, fallbackMs = 0 } = {}) {
+  let x = srcMoov ? copySourceMetadata(srcMoov, moov, fallbackMs) : moov;
+  x = ensureCreationDate(srcMoov, x, fallbackMs); // v0.39.7
   if (dvBox) x = insertIntoVideoSampleEntry(x, dvBox);
   if (entryBoxes.length) x = insertVideoEntryBoxes(x, entryBoxes); // v0.39.4: mdcv/clli HDR10 della sorgente (uscita PQ)
   for (const [k, v] of Object.entries(strings)) x = setMetaString(x, k, v);
