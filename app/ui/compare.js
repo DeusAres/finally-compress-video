@@ -6,7 +6,11 @@
 // Con sorgente > 1.5 × 1080p in riproduzione gira UN solo video (il compresso); alla pausa/A/B entrambi si riallineano.
 // v0.41.1 sincronismo: fermo immagine = seek di entrambi + 'seeked' + rVFC (mediaTime) prima di mostrare; offset iniziale compensato;
 // A/B in riproduzione = pausa + allineamento + originale, rilascio = compresso + ripresa; tendina 1080p = aggancio continuo (> 1 frame → seek).
-import { sprite } from './sprite.js?v=0.41.4';
+// v0.42.0: motore v2 a orologio unico (app/lib/cmpengine.js: due VideoDecoder, un canvas WebGPU, aggancio per costruzione) con la
+// stessa interfaccia (DOM, stili, gesti); se manca WebGPU/VideoDecoder o il primo paio non arriva → motore <video> qui sotto, invariato.
+// ?cmp=video forza il motore <video>; ?cmpdebug=1 espone window.__cmp (test); ?cmpyuv=label prova la matrice/range veri (diagnosi colore).
+import { sprite } from './sprite.js?v=0.42.0';
+import { openCompareEngine } from './../lib/cmpengine.js?v=0.42.0';
 
 const HEAVY_PX = 1.5 * 1920 * 1080;
 const PLAY = ['cc....', 'ccc...', 'cccc..', 'ccccc.', 'cccccc', 'ccccc.', 'cccc..', 'ccc...', 'cc....'];
@@ -18,6 +22,7 @@ const CSS = `
 .fcv-conf-stage { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; background: #000; cursor: grab; }
 .fcv-conf-layer, .fcv-conf-zoom { position: absolute; inset: 0; }
 .fcv-conf-zoom { transform-origin: 50% 50%; will-change: transform; }
+.fcv-conf-cv { position: absolute; inset: 0; display: block; width: 100%; height: 100%; background: #000; pointer-events: none; }
 .fcv-conf-v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .fcv-conf-lab { position: absolute; top: max(8px, env(safe-area-inset-top)); z-index: 3; padding: 4px 10px; font: 700 var(--fs-md, 20px)/1.1 var(--font-body, sans-serif); background: var(--surface, #fffaf0); color: var(--text, #111); box-shadow: var(--px-ring, 0 0 0 2px #000); pointer-events: none; }
 .fcv-conf-lab[data-k="o"] { left: max(8px, env(safe-area-inset-left)); }
@@ -55,8 +60,8 @@ const CSS = `
 const fmt = (t) => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = Math.floor(t % 60); return `${m}:${String(s).padStart(2, '0')}`; };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-/** Apre il popup. opts: {src: File, out: File, name?, width?, height?, fps?, onClose?}. Ritorna {close(), el}. */
-export function openCompare({ src, out, name = '', width = 0, height = 0, fps: fps0 = 0, onClose } = {}) {
+/** Motore <video> (v0.41.4, invariato): ripiego del motore v2. opts: {src: File, out: File, name?, width?, height?, fps?, onClose?}. Ritorna {close(), el}. */
+function openCompareVideo({ src, out, name = '', width = 0, height = 0, fps: fps0 = 0, onClose } = {}) {
   const ac = new AbortController(), sig = { signal: ac.signal };
   const urls = [URL.createObjectURL(src), URL.createObjectURL(out)];
   const opener = document.activeElement;
@@ -382,5 +387,187 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   vC.addEventListener('ended', () => { if (playing) pauseAlign(); }, sig);
   apply(); setPlayIcon(); setT(1, 0, 0); uiTime(0); R.x.focus({ preventScroll: true }); msg(HINT, 2000);
   // il compresso mostra il primo fotogramma; per l'originale basta il caricamento (preload) → fermo immagine pronto per entrambi
+  return { close, el: root };
+}
+
+/**
+ * Apre il popup. opts: {src: File, out: File, MB (modulo Mediabunny), name?, width?, height?, fps?, onClose?, onInfo?(testo)}.
+ * Motore v2 (WebGPU + VideoDecoder, orologio unico) se disponibile, altrimenti il motore <video> v0.41.4. Ritorna {close(), el}.
+ */
+export function openCompare(opts = {}) {
+  const qs = new URLSearchParams(globalThis.location?.search || ''), info = (t) => { try { opts.onInfo?.(t); } catch {} };
+  const why = qs.get('cmp') === 'video' ? 'forzato da ?cmp=video' : !opts.MB ? 'demuxer assente' : !globalThis.navigator?.gpu ? 'WebGPU assente' : typeof VideoDecoder !== 'function' ? 'VideoDecoder assente' : '';
+  if (why) { info(`motore <video> (${why})`); return openCompareVideo(opts); }
+  let cur = null, closed = false;
+  cur = openCompareGpu({ ...opts, debug: qs.get('cmpdebug') === '1', yuvFix: qs.get('cmpyuv') === 'label', onInfo: info, onFail: (e) => {
+    info(`motore v2 non disponibile (${e?.name || 'Error'}: ${e?.message || e}) → motore <video>`);
+    if (!closed) cur = openCompareVideo(opts);
+  } });
+  return { close: () => { closed = true; cur?.close(); }, get el() { return cur?.el; } };
+}
+
+// ---------- motore v2: un canvas WebGPU, un orologio (stesso DOM/gesti del motore <video>) ----------
+function openCompareGpu({ src, out, MB, name = '', fps = 0, onClose, onInfo = () => {}, onFail = () => {}, debug = false, yuvFix = false } = {}) {
+  const ac = new AbortController(), sig = { signal: ac.signal };
+  const opener = document.activeElement;
+  const style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style);
+  const root = document.createElement('div');
+  root.className = 'fcv-conf'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', `Confronta${name ? ': ' + name : ''}`);
+  root.dataset.engine = 'gpu'; root.dataset.sync = 'busy';
+  root.innerHTML = `
+    <div class="fcv-conf-stage" data-r="stage">
+      <canvas class="fcv-conf-cv" data-r="cv"></canvas>
+      <div class="fcv-conf-div" data-r="div" hidden role="slider" aria-label="Divisore tendina" aria-valuemin="0" aria-valuemax="100" tabindex="0"></div>
+      <span class="fcv-conf-lab" data-k="o" data-r="labO">Originale</span><span class="fcv-conf-lab" data-k="c" data-r="labC">Compresso</span>
+      <div class="fcv-conf-msg" data-r="msg" hidden role="status"></div>
+    </div>
+    <button type="button" class="px-btn fcv-conf-x" data-r="x" aria-label="Chiudi confronto" title="Chiudi (Esc)">${sprite(X, { scale: 3 })}</button>
+    <div class="fcv-conf-bar">
+      <button type="button" class="px-btn px-btn--primary fcv-conf-play" data-r="play" aria-label="Riproduci">${sprite(PLAY, { scale: 3 })}</button>
+      <div class="fcv-conf-seek"><input type="range" data-r="seek" min="0" max="1000" step="1" value="0" aria-label="Posizione nel video"><span class="fcv-conf-time px-digits" data-r="time">0:00</span><span class="fcv-conf-zl px-digits" data-r="zl" aria-live="off"></span></div>
+      <div class="fcv-conf-modes" role="group" aria-label="Modo di confronto">
+        <button type="button" class="px-btn" data-r="mAB" data-mode="ab" aria-pressed="true">A/B</button>
+        <button type="button" class="px-btn" data-r="mWipe" data-mode="wipe" aria-pressed="false">Tendina</button>
+      </div>
+    </div>`;
+  const R = {}; root.querySelectorAll('[data-r]').forEach((e) => { R[e.dataset.r] = e; });
+  document.body.appendChild(root);
+  const app = document.getElementById('app'); const hadInert = app?.inert;
+  if (app) app.inert = true;
+  const htmlOv = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
+
+  let ended = false, mode = 'ab', hold = false, wipe = 0.5, closed = false, eng = null, dur = 0, msgT = 0, zs = 1, tx = 0, ty = 0, lastT = 0;
+  const now = () => performance.now();
+  const showOrig = () => mode === 'ab' && hold;
+  const msg = (t, ms = 2500) => { clearTimeout(msgT); R.msg.textContent = t; R.msg.hidden = !t; if (t && ms) msgT = setTimeout(() => { R.msg.hidden = true; }, ms); };
+  const uiTime = (t) => { lastT = t; R.time.textContent = `${fmt(t)} / ${fmt(dur)}`; if (dur && document.activeElement !== R.seek) R.seek.value = String(Math.round(clamp(t / dur, 0, 1) * 1000)); };
+  const playing = () => !!eng?.playing;
+  const setPlayIcon = () => { R.play.innerHTML = sprite(playing() ? PAUSE : PLAY, { scale: 3 }); R.play.setAttribute('aria-label', playing() ? 'Pausa' : 'Riproduci'); };
+  // A/B = tendina con larghezza 0 % / 100 % (come v0.41.3): un solo uniform split nello shader
+  const apply = () => {
+    const w = mode === 'wipe', k = w ? wipe : showOrig() ? 1 : 0;
+    eng?.setSplit(k); root.dataset.mode = mode; root.dataset.k = String(k);
+    R.div.hidden = !w; R.div.style.left = `${wipe * 100}%`; R.div.setAttribute('aria-valuenow', String(Math.round(wipe * 100)));
+    const so = showOrig();
+    R.labO.hidden = w ? false : !so; R.labC.hidden = w ? false : so;
+    R.mAB.setAttribute('aria-pressed', String(!w)); R.mWipe.setAttribute('aria-pressed', String(w));
+  };
+  const play = async () => { if (!eng || closed) return; if (ended) { ended = false; await eng.seek(0); } await eng.play(); setPlayIcon(); };
+  const pause = () => { eng?.pause(); setPlayIcon(); };
+  const setHold = (on) => { if (hold === on) return; hold = on; apply(); }; // aggancio per costruzione: in riproduzione basta cambiare lato
+  R.play.addEventListener('click', () => { if (playing()) pause(); else play(); }, sig);
+  // Scorrimento: ogni posizione va al motore; un seek per sorgente alla volta, vince l'ultima (cmpsched createSeeker).
+  R.seek.addEventListener('input', () => {
+    if (!eng || !dur) return; if (playing()) pause();
+    const t = (+R.seek.value / 1000) * dur; uiTime(t); ended = false; root.dataset.sync = 'busy';
+    eng.seek(t).then(() => { if (!closed && !eng.playing) root.dataset.sync = 'ok'; });
+  }, sig);
+  const HINT = 'Tocca il video: Originale ↔ Compresso · senza audio';
+  const setMode = (m) => { if (mode === m) return; mode = m; hold = false; if (m === 'ab') msg(HINT, 2000); apply(); };
+  R.mAB.addEventListener('click', () => setMode('ab'), sig);
+  R.mWipe.addEventListener('click', () => setMode('wipe'), sig);
+
+  // ---- zoom / pan (nello shader: stesso transform per i due lati) ----
+  const setT = (s, x, y) => {
+    const W = R.stage.clientWidth, H = R.stage.clientHeight; zs = clamp(s, 1, 4);
+    const mx = (zs - 1) * W / 2, my = (zs - 1) * H / 2; tx = clamp(x, -mx, mx); ty = clamp(y, -my, my); if (zs === 1) { tx = 0; ty = 0; }
+    eng?.setZoom(zs, tx, ty);
+    R.zl.textContent = zs > 1.01 ? `×${zs.toFixed(1)}` : '';
+  };
+  const rel = (e) => { const r = R.stage.getBoundingClientRect(); return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 }; };
+  const zoomAt = (p, s2) => { const s = clamp(s2, 1, 4), k = s / zs; setT(s, p.x - (p.x - tx) * k, p.y - (p.y - ty) * k); };
+  const ptrs = new Map(); let g = null, pinch = null, lastTog = 0, tch = null;
+  const tap = () => { const t = now(); if (t - lastTog < 400 || mode !== 'ab') return; lastTog = t; setHold(!hold); };
+  R.stage.addEventListener('pointerdown', (e) => {
+    if (e.target === R.div || R.div.contains(e.target)) return;
+    try { R.stage.setPointerCapture(e.pointerId); } catch {}
+    ptrs.set(e.pointerId, rel(e));
+    if (ptrs.size === 1) { g = { x: e.clientX, y: e.clientY, moved: false, tx, ty, p: rel(e), t: now() }; }
+    else if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: zs, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx, ty }; g && (g.moved = true); }
+    e.preventDefault();
+  }, sig);
+  R.stage.addEventListener('pointermove', (e) => {
+    if (!ptrs.has(e.pointerId)) return; ptrs.set(e.pointerId, rel(e));
+    if (ptrs.size >= 2 && pinch) {
+      const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y) || 1, m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const s = clamp(pinch.s * d / pinch.d, 1, 4), k = s / pinch.s;
+      setT(s, m.x - (pinch.m.x - pinch.tx) * k, m.y - (pinch.m.y - pinch.ty) * k);
+    } else if (g) {
+      if (!g.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10) { g.moved = true; g.x = e.clientX; g.y = e.clientY; g.tx = tx; g.ty = ty; }
+      if (g.moved && zs > 1) setT(zs, g.tx + (e.clientX - g.x), g.ty + (e.clientY - g.y));
+    }
+  }, sig);
+  const up = (e) => {
+    if (!ptrs.has(e.pointerId)) return;
+    const wasSingle = ptrs.size === 1; ptrs.delete(e.pointerId);
+    try { R.stage.releasePointerCapture(e.pointerId); } catch {}
+    if (ptrs.size < 2) pinch = null;
+    if (ptrs.size === 1 && g) { const [p] = [...ptrs.values()]; const r = R.stage.getBoundingClientRect(); g = { x: p.x + r.left + r.width / 2, y: p.y + r.top + r.height / 2, moved: true, tx, ty }; }
+    if (wasSingle) {
+      if (g && !g.moved && e.type === 'pointerup' && now() - g.t < 600) tap();
+      g = null;
+    }
+  };
+  R.stage.addEventListener('pointerup', up, sig); R.stage.addEventListener('pointercancel', up, sig);
+  R.stage.addEventListener('contextmenu', (e) => e.preventDefault(), sig);
+  R.stage.addEventListener('touchstart', (e) => {
+    const n = e.touches.length, t0 = e.touches[0];
+    tch = n === 1 && t0 ? { x: t0.clientX, y: t0.clientY, t: now(), ok: true } : (tch && (tch.ok = false), tch);
+    if (e.target !== R.div && !R.div.contains(e.target)) e.preventDefault();
+  }, { passive: false, signal: ac.signal });
+  R.stage.addEventListener('touchmove', (e) => { const t0 = e.touches[0]; if (tch && t0 && Math.hypot(t0.clientX - tch.x, t0.clientY - tch.y) > 10) tch.ok = false; }, sig);
+  const tEnd = (e) => {
+    const n = e.touches.length;
+    if (e.type === 'touchend' && !n && tch?.ok && now() - tch.t < 600 && !(e.target === R.div || R.div.contains(e.target))) tap();
+    if (!n) { tch = null; if (!ptrs.size) { g = null; pinch = null; } }
+  };
+  R.stage.addEventListener('touchend', tEnd, sig); R.stage.addEventListener('touchcancel', tEnd, sig);
+  R.stage.addEventListener('selectstart', (e) => e.preventDefault(), sig);
+  R.stage.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(rel(e), zs * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false, signal: ac.signal });
+
+  // ---- divisore tendina ----
+  const movDiv = (e) => { const r = R.stage.getBoundingClientRect(); wipe = clamp((e.clientX - r.left) / r.width, 0, 1); apply(); };
+  R.div.addEventListener('pointerdown', (e) => { try { R.div.setPointerCapture(e.pointerId); } catch {} R.div.dataset.drag = '1'; movDiv(e); e.preventDefault(); e.stopPropagation(); }, sig);
+  R.div.addEventListener('pointermove', (e) => { if (R.div.dataset.drag) movDiv(e); }, sig);
+  const dEnd = (e) => { delete R.div.dataset.drag; try { R.div.releasePointerCapture(e.pointerId); } catch {} };
+  R.div.addEventListener('pointerup', dEnd, sig); R.div.addEventListener('pointercancel', dEnd, sig);
+  R.div.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { wipe = clamp(wipe + (e.key === 'ArrowLeft' ? -0.05 : 0.05), 0, 1); apply(); e.preventDefault(); } }, sig);
+
+  // ---- chiusura ----
+  const ro = new ResizeObserver(() => { if (!closed) eng?.resize(); });
+  const teardown = () => {
+    ac.abort(); ro.disconnect(); clearTimeout(msgT);
+    root.remove(); style.remove();
+    if (app) app.inert = !!hadInert; document.documentElement.style.overflow = htmlOv;
+  };
+  function close() {
+    if (closed) return; closed = true;
+    const e = eng; eng = null;
+    teardown();
+    const done = e ? e.close() : Promise.resolve(null);
+    done.then((s) => { if (debug && s) globalThis.__cmp = { ...(globalThis.__cmp || {}), closed: s }; }, () => {});
+    try { opener?.focus?.({ preventScroll: true }); } catch {}
+    try { onClose?.(); } catch {}
+  }
+  R.x.addEventListener('click', close, sig);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); R.play.click(); }
+  }, { capture: true, signal: ac.signal });
+
+  apply(); setPlayIcon(); uiTime(0); R.x.focus({ preventScroll: true }); msg(HINT, 2000);
+  // test (?cmpdebug=1): per ogni paio disegnato i pts dei due lati; per ogni riga letta dal canvas il codice a barre dei due lati
+  const dbg = debug ? (globalThis.__cmp = { pairs: [], rows: [], engine: null }) : null;
+  const dbgHooks = dbg ? { offscreen: new URLSearchParams(location.search).get('cmpoff') === '1', pair: (c, o) => { dbg.pairs.push([c, o, playing() ? 1 : 0]); if (dbg.pairs.length > 5000) dbg.pairs.splice(0, 1000); }, row: (px, rd) => { dbg.rows.push({ px, ...rd, t: performance.now() }); if (dbg.rows.length > 300) dbg.rows.splice(0, 100); } } : null;
+  openCompareEngine({ MB, src, out, canvas: R.cv, fps, debug: dbgHooks, yuvFix, log: (t) => onInfo(t),
+    onTime: (t) => { if (!closed) uiTime(t); }, onEnded: () => { if (!closed) { ended = true; setPlayIcon(); } } })
+    .then((e) => {
+      if (closed) { e.close(); return; }
+      eng = e; dur = e.duration; if (dbg) dbg.engine = e;
+      ro.observe(R.stage); e.resize(); apply(); setT(zs, tx, ty); uiTime(e.time); root.dataset.sync = 'ok';
+    }, (err) => {
+      if (closed) return; closed = true; teardown(); // il ripiego apre il suo popup; onClose resta a lui
+      onFail(err);
+    });
   return { close, el: root };
 }

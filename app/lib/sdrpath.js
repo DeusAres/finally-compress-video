@@ -4,8 +4,8 @@
 // frame del decoder FUORI ORDINE (135/271) → riordino per pts sorgente prima dell'encoder (causa degli scatti); compute + mapAsync con
 // 4 frame in volo: 250 fps, gpu 1.8 ms, collo di bottiglia l'encoder. A 8 bit la scalatura su GPU è lecita (in HDR no: research/14).
 // Interfaccia come parallelFrames (frames.js): async iterable di VideoFrame per un intervallo di frame [{ts, dur}] in µs, in ordine.
-import { interruptError } from './frames.js?v=0.41.4';
-import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.41.4';
+import { interruptError } from './frames.js?v=0.42.0';
+import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.42.0';
 export { CS709, CSHLG };
 
 // pqWhiteNits (v0.39.4): bianco di riferimento PQ = 100 % SDR. 100 nit come la convenzione EDR di Apple (PQ 100 nit = bianco SDR) e come
@@ -57,13 +57,9 @@ export async function pickSdrCodec(w, h, framerate = 30) {
 // segnale, poi tone mapping per presa e media nel dominio BT.709. A rapporto intero (2160→1080) le prese cadono sui centri dei texel:
 // media 2×2 esatta. Costo ≈ un tone mapping per pixel SORGENTE (come la conversione 1:1 della sorgente). Senza scalatura: textureLoad
 // diretto (percorso validato su iPhone). stride = larghezza arrotondata a 4 (NV12 a parole di 4 byte; le colonne in più sono ignorate).
-const WGSL = `struct U{src:vec2f,dst:vec2f,tm:f32,lw:f32,taps:f32,stride:f32,mat:f32,pw:f32};
-@group(0)@binding(0) var t:texture_external;@group(0)@binding(1) var<uniform> u:U;@group(0)@binding(2) var<storage,read_write> ob:array<u32>;
-@group(0)@binding(3) var sp:sampler;
-fn ld(p:vec2i)->vec3f{return textureLoad(t,p).rgb;}
-fn sm(uv:vec2f)->vec3f{return textureSampleBaseClampToEdge(t,sp,uv).rgb;}
-@group(0)@binding(4) var lt:texture_3d<f32>;
-fn lutf(c:vec3f)->vec3f{return textureSampleLevel(lt,sp,clamp(c,vec3f(0),vec3f(1))*(32.0/33.0)+vec3f(0.5/33.0),0.0).rgb;}
+// Funzioni di tone mapping SDR (LUT Apple, Hable, PQ → EETF), condivise con il motore di «Confronta» (cmpengine.js). Richiedono nel
+// modulo che le include: `u` con i campi tm, lw, pw; `lt` (texture_3d<f32>) e `sp` (sampler).
+export const WGSL_TM = `fn lutf(c:vec3f)->vec3f{return textureSampleLevel(lt,sp,clamp(c,vec3f(0),vec3f(1))*(32.0/33.0)+vec3f(0.5/33.0),0.0).rgb;}
 fn hb(x:f32)->f32{return ((x*(0.15*x+0.05)+0.004)/(x*(0.15*x+0.5)+0.06))-0.02/0.3;}
 fn hlgi(e:vec3f)->vec3f{let a=0.17883277;let b=0.28466892;let c=0.55991073;let x=clamp(e,vec3f(0),vec3f(1));return select((exp((x-c)/a)+b)/12.0,x*x/3.0,x<=vec3f(0.5));}
 const m1=0.1593017578125;const m2=78.84375;const c1=0.8359375;const c2=18.8515625;const c3=18.6875;const GT=0.8;
@@ -91,8 +87,14 @@ fn sdr(c:vec3f)->vec3f{
  let sg=max(max(l.r,l.g),max(l.b,1e-6));
  let o=hb(sg/100.0)/hb(u.lw/100.0);
  let v=clamp(l*(o/sg),vec3f(0),vec3f(1));
- return select(1.099*pow(v,vec3f(0.45))-0.099,4.5*v,v<vec3f(0.018));}
-fn px(o:vec2u)->vec3f{
+ return select(1.099*pow(v,vec3f(0.45))-0.099,4.5*v,v<vec3f(0.018));}`;
+const WGSL = `struct U{src:vec2f,dst:vec2f,tm:f32,lw:f32,taps:f32,stride:f32,mat:f32,pw:f32};
+@group(0)@binding(0) var t:texture_external;@group(0)@binding(1) var<uniform> u:U;@group(0)@binding(2) var<storage,read_write> ob:array<u32>;
+@group(0)@binding(3) var sp:sampler;
+fn ld(p:vec2i)->vec3f{return textureLoad(t,p).rgb;}
+fn sm(uv:vec2f)->vec3f{return textureSampleBaseClampToEdge(t,sp,uv).rgb;}
+@group(0)@binding(4) var lt:texture_3d<f32>;
+${WGSL_TM}fn px(o:vec2u)->vec3f{
  let q=min(o,vec2u(u.dst)-vec2u(1));
  if(u.taps<0.5){return sdr(ld(vec2i(q)));}
  let n=max(1,i32(u.taps));let s=u.src/u.dst;var a=vec3f(0);
@@ -133,7 +135,7 @@ export function loadLutData(fetchFn = globalThis.fetch, url = LUT.url) {
 // ---------- WebGPU ----------
 let G = null, EXT = true, COPY = 'frame';
 const errStr = (e) => `${e?.name || 'Error'}: ${e?.message || e}`;
-async function gpu() {
+export async function gpu() {
   if (G?.lost) G = null;
   if (G) return G;
   if (!navigator.gpu) throw new Error('WebGPU non disponibile (navigator.gpu assente)');
@@ -151,7 +153,7 @@ async function gpu() {
   G = g; return g;
 }
 /** Risorsa di ingresso per il frame: texture esterna (Safari: dati HLG grezzi) o, in ripiego, texture rgba copiata. tmp: da distruggere. */
-function srcEntry(g, f, tmp, note) {
+export function srcEntry(g, f, tmp, note) {
   if (EXT) {
     try { return { copy: false, res: g.dev.importExternalTexture({ source: f }) }; }
     catch (e) { EXT = false; note(`importExternalTexture non riuscito (${errStr(e)}): copia in texture rgba (colori convertiti dal browser, solo prova)`); }
@@ -318,6 +320,21 @@ export const SRC_START = [
 // HEVC: 'lead' per primo (in HEVC i frame trailing non citano mai i leading: scartarli è sempre lecito). Altri codec (H.264 in
 // Chromium, solo prova): nessuna garanzia equivalente → prima 'key' (comportamento v0.39.0), 'lead' solo come ripiego.
 export const srcStartOrder = (codec) => (/^(hev1|hvc1)/.test(codec || '') ? SRC_START : [SRC_START[1], SRC_START[0], SRC_START[2], SRC_START[3]]);
+/** Chunk dal keyframe che precede startS (s) in ordine di decodifica, secondo la strategia d'avvio st (SRC_START); info: diagnostica. */
+export async function* packetChunks(sink, startS, st = SRC_START[1], info = null) {
+  let key = await sink.getKeyPacket(startS, { verifyKeyPackets: true }) || await sink.getFirstPacket();
+  if (!key) return;
+  const winKey = key.timestamp;
+  if (st.id === 'prev' && key.timestamp > 0) key = await sink.getKeyPacket(key.timestamp - 1e-6, { verifyKeyPackets: true }) || key;
+  if (st.id === 'first') key = await sink.getFirstPacket() || key;
+  const drop = st.id !== 'key', ref = key.timestamp, want = startS - 1e-6; // si scartano solo i leading del keyframe di partenza
+  if (info) { info.key = winKey; info.want = Math.round(want * 1e6); info.pk = []; }
+  for await (const p of sink.packets(key)) {
+    if (info && info.pk.length < 6) info.pk.push({ ts: p.timestamp, type: p.type, bytes: p.data?.byteLength ?? p.byteLength ?? 0, data: p.data });
+    if (drop && p.timestamp < ref - 1e-6 && p.timestamp < want - 1e-4) continue; // leading del keyframe: prima della finestra, mai richiesti
+    yield p.toEncodedVideoChunk();
+  }
+}
 /** Tipi NAL (HEVC: (b0>>1)&63; H.264: b0&31) di un campione a lunghezza prefissata (lenSize byte). */
 export function nalTypes(data, { hevc = true, lenSize = 4, max = 8 } = {}) {
   const t = []; if (!data) return t;
@@ -354,20 +371,7 @@ export async function openSdrSource({ MB, track, log = () => {}, tonemap = true,
   const notes = [], note = (t) => { notes.push(t); log('GPU: ' + t, 'warn'); };
   const ORDER = srcStartOrder(config.codec); let startK = 0, failSaid = false; const said = new Set(); // strategia d'avvio memorizzata per il job (SRC_START)
   // dal keyframe che precede startS (decodifica in avanti), chunk in ordine di decodifica; info: pacchetti di partenza per la diagnostica
-  async function* chunksFrom(startS, st = SRC_START[1], info = null) {
-    let key = await sink.getKeyPacket(startS, { verifyKeyPackets: true }) || await sink.getFirstPacket();
-    if (!key) return;
-    const winKey = key.timestamp;
-    if (st.id === 'prev' && key.timestamp > 0) key = await sink.getKeyPacket(key.timestamp - 1e-6, { verifyKeyPackets: true }) || key;
-    if (st.id === 'first') key = await sink.getFirstPacket() || key;
-    const drop = st.id !== 'key', ref = key.timestamp, want = startS - 1e-6; // si scartano solo i leading del keyframe di partenza
-    if (info) { info.key = winKey; info.want = Math.round(want * 1e6); info.pk = []; }
-    for await (const p of sink.packets(key)) {
-      if (info && info.pk.length < 6) info.pk.push({ ts: p.timestamp, type: p.type, bytes: p.data?.byteLength ?? p.byteLength ?? 0, data: p.data });
-      if (drop && p.timestamp < ref - 1e-6 && p.timestamp < want - 1e-4) continue; // leading del keyframe: prima della finestra, mai richiesti
-      yield p.toEncodedVideoChunk();
-    }
-  }
+  const chunksFrom = (startS, st, info) => packetChunks(sink, startS, st, info);
   // primo frame: dimensioni reali (orientamento codificato: la rotazione va nella traccia)
   const first = await sink.getFirstPacket(); if (!first) throw new Error('SDR: nessun pacchetto video');
   async function firstFrame(use) {

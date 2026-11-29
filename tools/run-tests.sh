@@ -14,6 +14,7 @@ run node app/lib/mov.test.mjs
 run node app/lib/screenrec.test.mjs
 run node app/lib/frames.test.mjs
 run node app/lib/sdrpath.test.mjs
+run node app/lib/cmpsched.test.mjs
 run node app/lib/autokey.test.mjs
 run node app/lib/colorinfo.test.mjs
 run node app/lib/dates.test.mjs
