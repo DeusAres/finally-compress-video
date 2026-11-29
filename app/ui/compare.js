@@ -3,8 +3,10 @@
 // Modi: «A/B» (tenendo premuto si vede l'originale) e «Tendina» (divisore trascinabile, originale a sinistra).
 // Zoom 1×–4× sincronizzato (due dita / doppio tocco / rotella) con lo stesso transform sui due video.
 // Risorse: alla chiusura pause + removeAttribute('src') + load(), revoke degli URL, elementi e listener rimossi (AbortController).
-// Con sorgente > 1.5 × 1080p in riproduzione gira UN solo video (l'altro è in pausa, allineato con un seek a ogni cambio).
-import { sprite } from './sprite.js?v=0.41.0';
+// Con sorgente > 1.5 × 1080p in riproduzione gira UN solo video (il compresso); alla pausa/A/B entrambi si riallineano.
+// v0.41.1 sincronismo: fermo immagine = seek di entrambi + 'seeked' + rVFC (mediaTime) prima di mostrare; offset iniziale compensato;
+// A/B in riproduzione = pausa + allineamento + originale, rilascio = compresso + ripresa; tendina 1080p = aggancio continuo (> 1 frame → seek).
+import { sprite } from './sprite.js?v=0.41.1';
 
 const HEAVY_PX = 1.5 * 1920 * 1080;
 const PLAY = ['cc....', 'ccc...', 'cccc..', 'ccccc.', 'cccccc', 'ccccc.', 'cccc..', 'ccc...', 'cc....'];
@@ -52,8 +54,8 @@ const CSS = `
 const fmt = (t) => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = Math.floor(t % 60); return `${m}:${String(s).padStart(2, '0')}`; };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-/** Apre il popup. opts: {src: File, out: File, name?, width?, height?, onClose?}. Ritorna {close(), el}. */
-export function openCompare({ src, out, name = '', width = 0, height = 0, onClose } = {}) {
+/** Apre il popup. opts: {src: File, out: File, name?, width?, height?, fps?, onClose?}. Ritorna {close(), el}. */
+export function openCompare({ src, out, name = '', width = 0, height = 0, fps: fps0 = 0, onClose } = {}) {
   const ac = new AbortController(), sig = { signal: ac.signal };
   const urls = [URL.createObjectURL(src), URL.createObjectURL(out)];
   const opener = document.activeElement;
@@ -95,69 +97,150 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, onClos
   const htmlOv = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
 
   let mode = 'ab', hold = false, wipe = 0.5, playing = false, heavy = (width * height) > HEAVY_PX, closed = false;
-  let dur = 0, raf = 0, seeking = false, want = null, msgT = 0, zs = 1, tx = 0, ty = 0;
+  let dur = 0, raf = 0, msgT = 0, zs = 1, tx = 0, ty = 0;
+  // Sincronismo (v0.41.1). Il fermo immagine è il riferimento: seek di ENTRAMBI + 'seeked' + rVFC (mediaTime) prima di mostrare.
+  // off = tempo originale − tempo compresso per lo stesso fotogramma (primo pts/edit list diversi), misurato sul primo frame.
+  let ready = false, readyRes = null; const readyP = new Promise((r) => { readyRes = r; });
+  let fps = fps0 > 0 ? fps0 : 30, off = 0, aligned = false, want = null, work = null, gen = 0, resume = false, mC = 0, mO = 0;
+  const fd = () => 1 / fps;
+  const pend = new Set(); // seek in attesa (chiusi subito alla chiusura del popup)
+  const shown = new Map(); // ultimo mediaTime presentato (rVFC) per video: è ciò che è a schermo se un seek non cambia fotogramma
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   const showOrig = () => mode === 'ab' && hold;
-  const vis = () => (showOrig() ? vO : vC), other = () => (showOrig() ? vC : vO);
   const msg = (t, ms = 2500) => { clearTimeout(msgT); R.msg.textContent = t; R.msg.hidden = !t; if (t && ms) msgT = setTimeout(() => { R.msg.hidden = true; }, ms); };
 
   const updDur = () => {
-    const a = vC.duration, b = vO.duration; const ds = [a, b].filter((x) => Number.isFinite(x) && x > 0);
+    const a = vC.duration, b = vO.duration - off; const ds = [a, b].filter((x) => Number.isFinite(x) && x > 0);
     dur = ds.length ? Math.min(...ds) : 0;
     if (!width && vO.videoWidth) { width = vO.videoWidth; height = vO.videoHeight; heavy = width * height > HEAVY_PX; }
   };
   const uiTime = (t) => { R.time.textContent = `${fmt(t)} / ${fmt(dur)}`; if (dur && document.activeElement !== R.seek) R.seek.value = String(Math.round(clamp(t / dur, 0, 1) * 1000)); };
   const setPlayIcon = () => { R.play.innerHTML = sprite(playing ? PAUSE : PLAY, { scale: 3 }); R.play.setAttribute('aria-label', playing ? 'Pausa' : 'Riproduci'); };
+  const mark = () => { const d = root.dataset; d.sync = aligned ? 'ok' : 'busy'; d.mc = mC.toFixed(4); d.mo = mO.toFixed(4); d.off = off.toFixed(4); d.fps = fps.toFixed(3); };
 
   const apply = () => {
     const w = mode === 'wipe';
-    R.lo.style.opacity = w || showOrig() ? '1' : '0';
+    // l'originale si vede solo quando è allineato al compresso (in riproduzione 1080p in tendina: aggancio continuo)
+    const oOk = aligned || (playing && w && !heavy);
+    R.lo.style.opacity = (w || showOrig()) && oOk ? '1' : '0';
     R.lo.style.clipPath = w ? `inset(0 ${(1 - wipe) * 100}% 0 0)` : 'none';
     R.div.hidden = !w; R.div.style.left = `${wipe * 100}%`; R.div.setAttribute('aria-valuenow', String(Math.round(wipe * 100)));
-    R.labO.hidden = w ? false : !showOrig(); R.labC.hidden = w ? false : showOrig();
+    const so = showOrig() && oOk;
+    R.labO.hidden = w ? false : !so; R.labC.hidden = w ? false : so;
     R.mAB.setAttribute('aria-pressed', String(!w)); R.mWipe.setAttribute('aria-pressed', String(w));
-    vO.muted = !showOrig(); vC.muted = showOrig();
+    vO.muted = !so; vC.muted = so;
   };
 
-  const syncTime = (to) => { try { to.currentTime = (to === vC ? vO : vC).currentTime; } catch {} };
-  const whenSeeked = (v, ms = 1500) => new Promise((res) => { if (!v.seeking) { res(); return; } let d = false; const f = () => { if (d) return; d = true; v.removeEventListener('seeked', f); res(); }; v.addEventListener('seeked', f); setTimeout(f, ms); });
+  // Seek di un video a t: rVFC richiesto PRIMA del seek (Safari iOS), poi 'seeked' → mediaTime del fotogramma presentato.
+  // Se rVFC non arriva (stesso frame già a schermo, o API assente) ripiega su currentTime.
+  const seekFrame = (v, t) => new Promise((res) => {
+    let mt = NaN, sk = false, done = false, h = 0, t1 = 0, t2 = 0;
+    const fin = () => {
+      if (done) return; done = true; pend.delete(fin); clearTimeout(t1); clearTimeout(t2); v.removeEventListener('seeked', onS);
+      if (h && !Number.isFinite(mt)) { try { v.cancelVideoFrameCallback(h); } catch {} }
+      res(Number.isFinite(mt) ? mt : (shown.has(v) ? shown.get(v) : v.currentTime)); // nessun frame nuovo → resta quello mostrato
+    };
+    // un frame vicino al target (≤ 1.5 frame prima) è quello del seek; uno lontano è un residuo della riproduzione → si aspetta il prossimo
+    const near = (x) => x <= tt + 1e-3 && x > tt - fd() * 1.5;
+    const req = () => { h = v.requestVideoFrameCallback((_, m) => { h = 0; mt = m.mediaTime; shown.set(v, mt); if (!near(mt)) { mt = NaN; if (!done) req(); return; } if (sk) fin(); }); };
+    const onS = () => { sk = true; if (Number.isFinite(mt)) fin(); else t2 = setTimeout(fin, 400); };
+    const tt = Math.max(0, t); pend.add(fin);
+    if (typeof v.requestVideoFrameCallback === 'function') req();
+    v.addEventListener('seeked', onS); t1 = setTimeout(fin, 5000);
+    try { v.currentTime = tt; } catch { fin(); }
+  });
+  const snap = (t) => (Math.floor(Math.max(0, t) * fps + 1e-6) + 0.5) / fps; // centro del fotogramma: niente ambiguità sui bordi
 
-  async function seekBoth(t) { // fermo immagine: seek di ENTRAMBI; coalescenza (solo l'ultimo target)
-    want = t; if (seeking) return; seeking = true;
-    try { while (want != null) { const x = want; want = null; try { vC.currentTime = x; vO.currentTime = x; } catch {} await Promise.all([whenSeeked(vC), whenSeeked(vO)]); if (closed) return; } }
-    finally { seeking = false; }
+  async function alignTo(t, my) { // seek di entrambi allo stesso fotogramma; correzione fine se differiscono > ½ frame
+    const x = snap(Math.min(t, Math.max(0, dur - fd() / 2) || t));
+    [mC, mO] = await Promise.all([seekFrame(vC, x), seekFrame(vO, x + off)]);
+    for (let i = 0; i < 3 && my === gen && want == null && !closed; i++) {
+      const d = mC - (mO - off); if (Math.abs(d) <= fd() / 2) return true;
+      if (i < 2) mO = await seekFrame(vO, mC + off + fd() * 0.25); // l'originale va sul fotogramma del compresso
+      else mC = await seekFrame(vC, mO - off + fd() * 0.25);       // ultimo tentativo: il compresso va sull'originale
+    }
+    return Math.abs(mC - (mO - off)) <= fd() / 2;
   }
-  const pauseAll = () => { playing = false; vC.pause(); vO.pause(); cancelAnimationFrame(raf); raf = 0; setPlayIcon(); };
+  // Coalescenza: durante lo scorrimento conta solo l'ultimo target; ritorna la promessa del lavoro in corso.
+  function requestAlign(t) {
+    want = t; aligned = false; mark(); apply();
+    if (!ready) return readyP.then(() => work); // prima della misura dell'offset: parte dopo, con l'ultimo target
+    if (!work) work = (async () => {
+      try {
+        while (want != null && !closed) {
+          const x = want; want = null; const my = ++gen; const ok = await alignTo(x, my);
+          if (closed) return;
+          if (want == null && my === gen) { aligned = true; root.dataset.exact = String(ok); uiTime(mC); mark(); apply(); }
+        }
+      } finally { work = null; }
+    })();
+    return work;
+  }
+  const curT = () => (Number.isFinite(lastFrame.c) && playing ? lastFrame.c : vC.currentTime);
+
+  // ---- riproduzione ----
+  // lastFrame.c/o: ultimo mediaTime presentato; wc/wo: mediaTime − ora di presentazione (costante se i due vanno insieme)
+  const lastFrame = { c: NaN, o: NaN, wc: NaN, wo: NaN, ema: null, n: 0, lastSeek: 0, lead: 0.15, hC: 0, hO: 0 };
+  const stopFrameCbs = () => { for (const [v, k] of [[vC, 'hC'], [vO, 'hO']]) { if (lastFrame[k]) { try { v.cancelVideoFrameCallback(lastFrame[k]); } catch {} lastFrame[k] = 0; } } };
+  const onFrame = (v, k, key) => {
+    if (typeof v.requestVideoFrameCallback !== 'function') return;
+    lastFrame[k] = v.requestVideoFrameCallback((t, m) => {
+      lastFrame[k] = 0; if (closed || !playing) return;
+      const prev = lastFrame[key]; lastFrame[key] = m.mediaTime; shown.set(v, m.mediaTime);
+      lastFrame['w' + key] = (key === 'o' ? m.mediaTime - off : m.mediaTime) - (m.expectedDisplayTime || t) / 1000;
+      if (key === 'c' && Number.isFinite(prev)) { const dt = m.mediaTime - prev; if (dt > 0.004 && dt < 0.1 && dt < fd() - 0.0005) { fps = 1 / dt; mark(); } } // stima fps (passo minimo)
+      if (key === 'c' && !heavy) drift();
+      onFrame(v, k, key);
+    });
+  };
+  // 1080p: entrambi in riproduzione. Deriva media (EMA) dell'originale rispetto al compresso:
+  // > 1 frame → seek sull'originale (anticipato della latenza misurata del seek); ¼–1 frame → playbackRate leggermente diverso.
+  function drift() {
+    const L = lastFrame; if (!Number.isFinite(L.wc) || !Number.isFinite(L.wo) || vO.seeking || now() - L.lastSeek < 250) return;
+    const d = L.wo - L.wc; L.ema = L.ema == null ? d : L.ema * 0.8 + d * 0.2; if (++L.n < 6) return;
+    const f = fd(), e = L.ema;
+    if (Math.abs(e) > f) {
+      L.ema = null; L.n = 0; L.wo = NaN; L.lastSeek = now(); vO.playbackRate = 1; const t0 = now();
+      vO.addEventListener('seeked', () => { if (!closed) L.lead = clamp((now() - t0) / 1000 + f, 0.02, 0.6); }, { once: true, signal: ac.signal });
+      try { vO.currentTime = vC.currentTime + off + L.lead; } catch {}
+    } else vO.playbackRate = Math.abs(e) > f / 4 ? clamp(1 - e * 2, 0.9, 1.1) : 1;
+  }
+  const pauseAll = () => { playing = false; vC.pause(); vO.pause(); vO.playbackRate = 1; stopFrameCbs(); cancelAnimationFrame(raf); raf = 0; setPlayIcon(); };
+  // pausa: il fotogramma del compresso diventa il fermo immagine di riferimento, entrambi allineati lì
+  const pauseAlign = () => { const t = curT(); pauseAll(); return requestAlign(t); };
   const loop = () => {
     raf = 0; if (closed || !playing) return;
-    const m = heavy ? vis() : vC, o = heavy ? null : vO;
-    if (o && Math.abs(o.currentTime - m.currentTime) > 0.2) { try { o.currentTime = m.currentTime; } catch {} }
-    uiTime(m.currentTime);
-    if (m.ended || (dur && m.currentTime >= dur - 0.02)) { pauseAll(); uiTime(Math.min(m.currentTime, dur)); return; }
+    uiTime(vC.currentTime);
+    if (vC.ended || (dur && vC.currentTime >= dur - 0.02)) { pauseAlign(); return; }
     raf = requestAnimationFrame(loop);
   };
   async function play() {
     if (closed) return; updDur();
     if (heavy && mode === 'wipe') { mode = 'ab'; hold = false; apply(); msg('Sorgente 4K: in riproduzione un video solo (A/B)'); }
-    const t = (vis().currentTime >= dur - 0.05 && dur) ? 0 : vis().currentTime;
-    if (t !== vis().currentTime || Math.abs(vC.currentTime - vO.currentTime) > 0.05) { try { vC.currentTime = t; vO.currentTime = t; } catch {} await Promise.all([whenSeeked(vC), whenSeeked(vO)]); }
-    if (closed) return;
-    playing = true; setPlayIcon();
+    const t0 = vC.currentTime, t = (dur && t0 >= dur - 0.05) ? 0 : t0;
+    if (work && t === t0) await work; else if (!aligned || t !== t0) await requestAlign(t);
+    if (closed || playing) return;
+    if (hold && mode === 'ab') { resume = true; return; } // si sta guardando l'originale: si riparte al rilascio
+    playing = true; resume = false; lastFrame.c = lastFrame.o = lastFrame.wc = lastFrame.wo = NaN; lastFrame.ema = null; lastFrame.n = 0; setPlayIcon();
     try {
-      if (heavy) { other().pause(); await vis().play(); } else await Promise.all([vC.play(), vO.play()]);
+      onFrame(vC, 'hC', 'c');
+      if (heavy) { vO.pause(); await vC.play(); } // 4K: gira solo il compresso, l'originale si riallinea alla pausa
+      else { onFrame(vO, 'hO', 'o'); await Promise.all([vC.play(), vO.play()]); }
     } catch (e) { pauseAll(); msg('Riproduzione non riuscita: ' + (e?.message || e)); return; }
+    aligned = false; mark(); apply();
     if (!raf) raf = requestAnimationFrame(loop);
   }
-  async function swapVisible() { // 4K in riproduzione: il video che si vede cambia → l'altro lo segue con un seek
-    if (!heavy || !playing) return;
-    const v = vis(), o = other(); o.pause(); try { v.currentTime = o.currentTime; } catch {}
-    await whenSeeked(v); if (!closed && playing) { try { await v.play(); } catch {} }
-  }
-  const setHold = (on) => { if (hold === on) return; hold = on; apply(); swapVisible(); if (!playing && !heavy) { /* fermo: entrambi già allineati */ } };
-
-  R.play.addEventListener('click', () => { if (playing) pauseAll(); else play(); }, sig);
-  R.seek.addEventListener('input', () => { updDur(); if (!dur) return; if (playing) pauseAll(); const t = (+R.seek.value / 1000) * dur; uiTime(t); seekBoth(t); }, sig);
-  const setMode = (m) => { if (mode === m) return; mode = m; hold = false; if (heavy && playing && m === 'wipe') { pauseAll(); msg('Tendina: fermo immagine (sorgente 4K)'); } apply(); };
+  // A/B: in pausa lo scambio è solo visibilità (entrambi già allineati); in riproduzione → pausa, allineamento, originale;
+  // al rilascio si torna al compresso e si riprende.
+  const setHold = (on) => {
+    if (hold === on) return; hold = on;
+    if (on && mode === 'ab' && playing) { resume = true; pauseAlign(); }
+    apply();
+    if (!on && resume) { resume = false; play(); }
+  };
+  R.play.addEventListener('click', () => { resume = false; if (playing) pauseAlign(); else play(); }, sig);
+  R.seek.addEventListener('input', () => { updDur(); if (!dur) return; if (playing) pauseAll(); resume = false; const t = (+R.seek.value / 1000) * dur; uiTime(t); requestAlign(t); }, sig);
+  const setMode = (m) => { if (mode === m) return; mode = m; hold = false; if (heavy && playing && m === 'wipe') { pauseAlign(); msg('Tendina: fermo immagine (sorgente 4K)'); } apply(); };
   R.mAB.addEventListener('click', () => setMode('ab'), sig);
   R.mWipe.addEventListener('click', () => setMode('wipe'), sig);
 
@@ -220,7 +303,8 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, onClos
   // ---- chiusura ----
   function close() {
     if (closed) return; closed = true;
-    cancelAnimationFrame(raf); clearTimeout(msgT); ac.abort();
+    gen++; want = null; stopFrameCbs(); cancelAnimationFrame(raf); clearTimeout(msgT); ac.abort();
+    [...pend].forEach((f) => f());
     for (const v of [vC, vO]) { try { v.pause(); } catch {} v.removeAttribute('src'); try { v.load(); } catch {} v.remove(); }
     urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch {} });
     root.remove(); style.remove();
@@ -234,11 +318,21 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, onClos
     else if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); R.play.click(); }
   }, { capture: true, signal: ac.signal });
 
+  // primo allineamento: misura dell'offset sul primo fotogramma di entrambi (stesso contenuto, pts iniziali forse diversi)
+  let nData = 0;
+  const first = async () => {
+    aligned = false; mark();
+    const x = 0.5 / fps; const [c0, o0] = await Promise.all([seekFrame(vC, x), seekFrame(vO, x)]);
+    if (closed) return;
+    const d = o0 - c0; off = Math.abs(d) > fd() / 2 && Math.abs(d) < 1 ? d : 0; updDur();
+    ready = true; requestAlign(want ?? 0); readyRes();
+  };
   for (const v of [vC, vO]) {
+    v.addEventListener('loadeddata', () => { if (++nData === 2) first(); }, { once: true, signal: ac.signal });
     v.addEventListener('loadedmetadata', () => { updDur(); uiTime(vC.currentTime); }, sig);
     v.addEventListener('error', () => msg(`Video non leggibile (${v === vC ? 'compresso' : 'originale'})`, 0), sig);
   }
-  vC.addEventListener('ended', () => { if (playing) { pauseAll(); uiTime(dur); } }, sig);
+  vC.addEventListener('ended', () => { if (playing) pauseAlign(); }, sig);
   apply(); setPlayIcon(); setT(1, 0, 0); uiTime(0); R.x.focus({ preventScroll: true });
   // il compresso mostra il primo fotogramma; per l'originale basta il caricamento (preload) → fermo immagine pronto per entrambi
   return { close, el: root };
