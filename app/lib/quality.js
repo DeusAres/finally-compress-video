@@ -193,8 +193,9 @@ export const DEFAULT_CALIBRATION = Object.freeze({
 });
 
 /** Estimated VMAF from a pooled score ({mean, low}) using a calibration. */
-export function estimateVmaf(pooled, cal = DEFAULT_CALIBRATION) {
-  return { mean: cal.a + cal.b * pooled.mean, low: cal.aLow + cal.bLow * pooled.low };
+export const VMAF_CAP = 95; // v0.40.4: oltre ~95 la SSIM si satura (scene quasi nere: stima 100, VMAF vero 95–96)
+export function estimateVmaf(pooled, cal = DEFAULT_CALIBRATION, { offset = 0, cap = VMAF_CAP } = {}) {
+  return { mean: Math.min(cap, cal.a + cal.b * pooled.mean + offset), low: Math.min(cap, cal.aLow + cal.bLow * pooled.low + offset) };
 }
 
 /** ssimDb needed for a target VMAF, with a safety margin of k residual s.d. (default k=1). */

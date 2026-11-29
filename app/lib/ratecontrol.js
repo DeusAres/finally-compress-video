@@ -10,8 +10,8 @@
 // Everything browser-dependent is INJECTED (deps), so this module runs in Node with stubs
 // (app/lib/ratecontrol.test.mjs). No WebCodecs/DOM access here.
 
-import { segmentScenes, pickTrialWindow } from './scenes.js?v=0.40.3';
-import { DEFAULT_CALIBRATION, pool, estimateVmaf } from './quality.js?v=0.40.3';
+import { segmentScenes, pickTrialWindow } from './scenes.js?v=0.40.4';
+import { DEFAULT_CALIBRATION, VMAF_CAP, pool, estimateVmaf } from './quality.js?v=0.40.4';
 
 export const DEFAULTS = Object.freeze({
   targetVmaf: 88,        // user decision 2026-11-19 (BIBBIA §12): ≈ the verified 8 Mbps file
@@ -126,7 +126,7 @@ export async function searchBitrate(segment, deps, opts = {}) {
     const dbs = Array.isArray(e.dbs) && e.dbs.length >= 2 ? e.dbs : await deps.measure(w, e.encoded);
     if (e.dbs === dbs) stats.streamed++;
     stats.measures++;
-    const pooled = pool(dbs), est = estimateVmaf(pooled, cal);
+    const pooled = pool(dbs), est = estimateVmaf(pooled, cal, { offset: o.estOffset || 0, cap: o.estCap ?? VMAF_CAP });
     points.push({ bitrate: e.bitrate, requested: e.requested ?? e.bitrate, bytes: e.bytes, pooled, q: est.mean, qLow: est.low });
   };
   const norm = (rates) => [...new Set(rates.map((r) => Math.round(clamp(r, o.minBitrate, o.maxBitrate) / 1e4) * 1e4))]

@@ -225,3 +225,15 @@ test('predictBitrate: prior ≈ 0.4 × source, clamped', () => {
   assert.equal(predictBitrate(100e6), 20e6);
   assert.equal(predictBitrate(1e6), 2e6);
 });
+
+// v0.40.4: stima prudente (tetto 95, correzione per tipo)
+{
+  const { estOffset } = await import('./colorinfo.js');
+  assert.equal(estimateVmaf({ mean: 50, low: 50 }).mean, 95);
+  assert.equal(estimateVmaf({ mean: 50, low: 50 }, CAL, { offset: -8 }).low, 95);
+  const db = (88 - CAL.a) / CAL.b;
+  assert.ok(Math.abs(estimateVmaf({ mean: db, low: db }, CAL, { offset: -4 }).mean - 84) < 1e-9);
+  assert.equal(estOffset('hlg', 'hdr'), 0); assert.equal(estOffset('hlg', 'sdr'), -4); assert.equal(estOffset('hlg', 'hdr8'), -4);
+  assert.equal(estOffset('sdr', 'hdr'), -3); assert.equal(estOffset('pq', 'hdr'), -8); assert.equal(estOffset('pq', 'sdr'), -8);
+  console.log('ok stima prudente');
+}

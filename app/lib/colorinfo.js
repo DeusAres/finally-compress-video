@@ -35,6 +35,14 @@ export function vuiOf(cs) {
  *  mat2020 matrice dello shader in uscita; hdrBoxes = copiare mdcv/clli della sorgente; tag/desc per nome del file e metadati.
  * Sorgente sconosciuta: comportamento delle versioni precedenti (HDR8 etichettato HLG, SDR senza conversione in BT.709).
  */
+/** v0.40.4: correzione (punti VMAF) della stima per tipo di sorgente/modalità (bias misurato, research/23): HLG→10 bit 0; HLG→SDR/HDR8 −4; SDR nativo −3; PQ −8. */
+export function estOffset(kind, mode) {
+  if (kind === 'pq') return -8;
+  if (kind === 'sdr') return -3;
+  if (kind === 'hlg') return mode === 'hdr' ? 0 : -4;
+  return 0;
+}
+
 export function colorPlan(mode, srcCs, { scaled = false } = {}) {
   const k = classifyColor(srcCs), src = srcCs || {};
   if (mode === 'sdr') {

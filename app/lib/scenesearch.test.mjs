@@ -52,7 +52,7 @@ test('plan: one search segment per export segment, centred 1 s window, prior cap
 
 test('runSceneSearch: picks ~the needed bitrate, never above the ceiling, logs the scene line', async () => {
   const plan = planSceneSegments(frames, segStarts, 12e6), saved = {}, lines = [];
-  const recs = await runSceneSearch({ plan, deps: stubDeps(), ceiling: 12e6, save: async (k, r) => { saved[k] = r; }, log: (t) => lines.push(t) });
+  const recs = await runSceneSearch({ plan, deps: stubDeps(), ceiling: 12e6, opts: { estCap: Infinity }, save: async (k, r) => { saved[k] = r; }, log: (t) => lines.push(t) });
   recs.forEach((r, k) => {
     assert.ok(r.b <= 12e6);
     assert.ok(Math.abs(Math.log2(r.b / need(k))) < 0.08, `seg ${k}: ${r.b} vs ${need(k)}`);
@@ -67,7 +67,7 @@ test('runSceneSearch: picks ~the needed bitrate, never above the ceiling, logs t
 
 test('points use the REAL trial bitrate (VT slower than configured): choice is a real-bitrate target', async () => {
   const plan = planSceneSegments(frames, segStarts, 20e6);
-  const recs = await runSceneSearch({ plan, deps: stubDeps({ speed: 0.66 }), ceiling: 20e6 });
+  const recs = await runSceneSearch({ plan, deps: stubDeps({ speed: 0.66 }), ceiling: 20e6, opts: { estCap: Infinity } });
   recs.forEach((r, k) => assert.ok(Math.abs(Math.log2(r.b / need(k))) < 0.08, `seg ${k}: ${r.b}`));
 });
 
@@ -168,7 +168,7 @@ test('ceiling-first: the ceiling passes → the lower trial (already encoded) is
 
 test('easy content: lowest point far above target → no 2nd round, conservative descent (≤ one halving, est ≥ target)', async () => {
   const need = 4e6, { c, deps } = counting(need);
-  const r = await searchBitrate({ trialWindow: W1, prior: 8e6 }, deps, { maxBitrate: 12e6 });
+  const r = await searchBitrate({ trialWindow: W1, prior: 8e6 }, deps, { maxBitrate: 12e6, estCap: Infinity });
   assert.equal(r.rounds, 1); assert.equal(c.encodes.length, 1); assert.ok(r.stats.easy);
   const lo = 8e6 / 1.3;
   assert.ok(r.bitrate >= lo / 2 - 1e4, `${r.bitrate}`);
@@ -177,11 +177,11 @@ test('easy content: lowest point far above target → no 2nd round, conservative
   // a measured slope flatter than the standard one does not make the descent faster
   const flat = { async encodeTrial(w, rates) { return rates.map((rr) => ({ bitrate: rr, bytes: 0, encoded: { b: rr } })); },
     async measure(w, e) { const q = tMean + 6 + 4 * Math.log2(e.b / 4e6); return [dbFor(q), dbFor(q)]; } };
-  const rf = await searchBitrate({ trialWindow: W1, prior: 5e6 }, flat, { maxBitrate: 12e6 });
+  const rf = await searchBitrate({ trialWindow: W1, prior: 5e6 }, flat, { maxBitrate: 12e6, estCap: Infinity });
   const p0 = 5e6 / 1.3, q0 = tMean + 6 + 4 * Math.log2(p0 / 4e6);
   assert.ok(rf.bitrate >= p0 * 2 ** (-(q0 - tMean) / 10) - 1e4, `${rf.bitrate}`);
   // much easier than one halving below the tested point → verified by a 2nd round as before
-  const x = counting(2.5e6), rx = await searchBitrate({ trialWindow: W1, prior: 8e6 }, x.deps, { maxBitrate: 12e6 });
+  const x = counting(2.5e6), rx = await searchBitrate({ trialWindow: W1, prior: 8e6 }, x.deps, { maxBitrate: 12e6, estCap: Infinity });
   assert.equal(rx.rounds, 2); assert.ok(Math.abs(Math.log2(rx.bitrate / 2.5e6)) < 0.06, `${rx.bitrate}`);
 });
 
@@ -542,7 +542,7 @@ test('v0.40.2 autotestLuma yplane: coerente e più veloce → piano Y per le pro
 const easyDeps = (calls) => ({ ...stubDeps({ calls }), async measure(w, enc) { const q = 88 + CAL.sd + 10 * Math.log2(enc.b / 0.15e6); return Array.from({ length: 30 }, () => dbFor(q)); } });
 test('v0.40.2 prove saltate al minimo: 2 segmenti di fila al minimo con VMAF ≥ soglia + 6, sorgente simile → il resto al minimo senza prove', async () => {
   const plan = planSceneSegments(frames, segStarts, 8e6), lines = [], calls = [];
-  const recs = await runSceneSearch({ plan, deps: easyDeps(calls), ceiling: 8e6, log: (t) => lines.push(t) });
+  const recs = await runSceneSearch({ plan, deps: easyDeps(calls), ceiling: 8e6, opts: { estCap: Infinity }, log: (t) => lines.push(t) });
   assert.deepEqual(recs.slice(0, 2).map((r) => r.why), ['clamped-min', 'clamped-min']);
   assert.ok(recs.slice(0, 2).every((r) => r.est.q >= SCENE.targetVmaf + SCENE.skipMinGap), JSON.stringify(recs[0].est));
   assert.ok(recs.slice(2).every((r) => r.why === 'skipped-min' && r.b === SCENE.floor && r.ms === 0));
