@@ -19,6 +19,8 @@ run node app/lib/colorinfo.test.mjs
 run node app/lib/dates.test.mjs
 run node app/lib/thumb.test.mjs
 run node app/lib/origin.test.mjs
+run node app/lib/zip.test.mjs
+run node app/lib/calib.test.mjs
 run node --test app/lib/ratecontrol.test.mjs
 run node --test app/lib/scenesearch.test.mjs
 run node --test app/lib/trialpipe.test.mjs
