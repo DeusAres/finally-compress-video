@@ -34,9 +34,9 @@ assert.notEqual(ratioKey({ mode: 'sdr', width: 3840, height: 2160 }), ratioKey({
 for (let i = 0; i < 20; i++) learnBitrate(hdr, { outMB: 6, ...f });
 assert.equal(loadRatios(hdr).length, BR_HIST_MAX);
 assert.equal(learnBitrate(hdr, { outMB: 0, ...f }), null);
-// v0.40 prove in parallelo: fattore ridotto (ipotesi) solo a 8 bit
+// v0.40 prove in parallelo; v0.40.2 misurato su iPhone: nessun guadagno (motore video unico) → stesso tempo con e senza
 { const o = { durS: 10, fps: 30, par2: 2, width: 1080, height: 1920, sceneQ: true };
   const sd = estimateTimeS({ ...o, mode: 'sdr' }).s, sp = estimateTimeS({ ...o, mode: 'sdr', trialPipe: true }).s, hd = estimateTimeS({ ...o, mode: 'hdr' }).s, hp = estimateTimeS({ ...o, mode: 'hdr', trialPipe: true }).s;
-  assert.ok(sp < sd, `SDR con pipeline più veloce (${sp} < ${sd})`); assert.equal(hp, hd, 'HDR 10 bit: nessun effetto');
+  assert.equal(sp, sd, 'SDR: la pipeline non accorcia la stima'); assert.equal(PIPE_TIME_FACTOR, SCENE_TIME_FACTOR); assert.equal(hp, hd, 'HDR 10 bit: nessun effetto');
   assert.equal(sceneTimeFactor({ trialPipe: true, mode: 'hdr8' }), PIPE_TIME_FACTOR); assert.equal(sceneTimeFactor({ trialPipe: true, mode: 'hdr' }), SCENE_TIME_FACTOR); }
 console.log('estimate.test OK');

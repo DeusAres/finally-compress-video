@@ -1,4 +1,4 @@
-import { predictBitrate } from './../lib/ratecontrol.js?v=0.40.1';
+import { predictBitrate } from './../lib/ratecontrol.js?v=0.40.2';
 // Stima del peso in uscita (usata dalla stima prima dell'avvio, dal controllo spazio e dal confronto finale previsto/reale).
 //
 //   bytes = ( videoMbps·1e6 × 1.03  +  audioBps ) × durata / 8 × 1.002
