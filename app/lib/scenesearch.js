@@ -58,6 +58,10 @@ export const SCENE = Object.freeze({
   // (−4 ≈ servirebbe ≥ 1.3× il tetto, pendenza 10/raddoppio), i segmenti seguenti con bitrate sorgente entro ×skipSim del
   // riferimento (e del segmento prima) usano il tetto senza prove. Sbagliare costa solo bit (tetto al posto di meno), mai qualità.
   skipAfter: 2, skipGap: 4, skipSim: 1.25,
+  // v0.40.2 — salto simmetrico al minimo: skipAfter segmenti PROVATI di fila finiti al minimo (clamped-min) con VMAF stimato
+  // ≥ target + skipMinGap → i segmenti seguenti simili usano il minimo senza prove (registrazione schermo PQ v0.40.1: 11/11 al
+  // minimo con VMAF 97–98). Sbagliare costa qualità solo se la scena cambia senza che cambi il bitrate sorgente (entro ×skipSim).
+  skipMinGap: 6,
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -147,7 +151,8 @@ export const fallbackRecord = (ceiling, err, ms) => ({ b: ceiling, why: 'fallbac
 
 const mb = (b) => (b / 1e6).toFixed(1);
 const WHY = { 'clamped-max': ' (limite = bitrate scelto: la soglia richiederebbe di più)', 'clamped-min': ' (minimo)', searched: '', fallback: ' (prove fallite: bitrate dell\'utente)', off: ' (prove disattivate: bitrate dell\'utente)',
-  skipped: ' (prove saltate: i segmenti prima, simili, erano già al limite con VMAF stimato basso)' };
+  skipped: ' (prove saltate: i segmenti prima, simili, erano già al limite con VMAF stimato basso)',
+  'skipped-min': ' (prove saltate: i segmenti prima, simili, erano già al minimo con VMAF stimato alto)' };
 const whyOf = (rec) => (rec.cs && rec.why === 'clamped-max' ? ' (limite = 0.85 × bitrate della sorgente: la soglia richiederebbe di più)'
   : rec.cs && (rec.why === 'fallback' || rec.why === 'off' || rec.why === 'skipped') ? (WHY[rec.why] ?? '').replace(/\)$/, ', tetto 0.85 × sorgente)') : WHY[rec.why] ?? '');
 /** Riga di log: «scena n: prove a x/y Mbps → VMAF stimato a/b → scelto z Mbps (reale w Mbps)». */
@@ -164,11 +169,11 @@ export function sceneLine(k, rec, real) {
  * segs: [{duration}], recs: record per segmento (anche null), reals: bit/s reali per segmento (facoltativo).
  */
 export function sceneSummary(segs, recs, reals = []) {
-  let bd = 0, d = 0, rd = 0, rdd = 0, min = Infinity, max = 0, ms = 0, nFb = 0, nCap = 0, nSkip = 0, nSrc = 0; const q = [], hist = new Map();
+  let bd = 0, d = 0, rd = 0, rdd = 0, min = Infinity, max = 0, ms = 0, nFb = 0, nCap = 0, nSkip = 0, nSkipMin = 0, nSrc = 0; const q = [], hist = new Map();
   segs.forEach((s, k) => {
     const r = recs[k]; if (!r) return;
     bd += r.b * s.duration; d += s.duration; min = Math.min(min, r.b); max = Math.max(max, r.b); ms += r.ms || 0;
-    if (r.why === 'fallback' || r.why === 'off') nFb++; if (r.why === 'clamped-max') nCap++; if (r.why === 'skipped') nSkip++; if (r.cs) nSrc++;
+    if (r.why === 'fallback' || r.why === 'off') nFb++; if (r.why === 'clamped-max') nCap++; if (r.why === 'skipped') nSkip++; if (r.why === 'skipped-min') nSkipMin++; if (r.cs) nSrc++;
     if (r.est) q.push(r.est.q);
     if (reals[k] > 0) { rd += reals[k] * s.duration; rdd += s.duration; }
     const h = Math.floor(r.b / 1e6); hist.set(h, (hist.get(h) || 0) + 1);
@@ -176,7 +181,7 @@ export function sceneSummary(segs, recs, reals = []) {
   if (!d) return null;
   const dist = [...hist.entries()].sort((a, b) => a[0] - b[0]).map(([h, n]) => `${h}–${h + 1} Mbps ×${n}`).join(' · ');
   return { n: recs.filter(Boolean).length, min, max, mean: bd / d, realMean: rdd ? rd / rdd : 0, dist,
-    vmafMin: q.length ? Math.min(...q) : NaN, vmafMean: q.length ? q.reduce((a, b) => a + b, 0) / q.length : NaN, trialS: ms / 1000, fallbacks: nFb, capped: nCap, skipped: nSkip, srcCapped: nSrc };
+    vmafMin: q.length ? Math.min(...q) : NaN, vmafMean: q.length ? q.reduce((a, b) => a + b, 0) / q.length : NaN, trialS: ms / 1000, fallbacks: nFb, capped: nCap, skipped: nSkip, skippedMin: nSkipMin, srcCapped: nSrc };
 }
 
 /** Luma 8-bit (range limitato 16..235, come un piano Y di decoder) da pixel RGBA di canvas, senza copia Float32. */
@@ -196,7 +201,7 @@ export async function runSceneSearch({ plan, from = 0, saved = {}, deps, ceiling
   // v0.40 gate(k): «prove in parallelo» (trialpipe.js) — la prova k aspetta che la codifica finale sia entrata nel segmento k−1
   const recs = plan.map((s, k) => saved[k] || null); let fails = 0, off = false;
   const capOf = (seg) => Math.min(ceiling, seg.cap ?? ceiling), cs = (seg) => (capOf(seg) < ceiling ? { cs: 1 } : {});
-  const sk = skipTracker(opts);
+  const sk = skipTracker(opts); let skm;
   const todo = plan.filter((s) => s.k >= from && !saved[s.k]).length; let done = 0;
   if (from < plan.length && todo < plan.length - from) log(`ripresa: prove già fatte per ${plan.length - from - todo} segmenti (dal manifest), da fare ${todo}`);
   const tAll = now();
@@ -205,7 +210,11 @@ export async function runSceneSearch({ plan, from = 0, saved = {}, deps, ceiling
     await check(); await gate(seg.k);
     const t0 = now(), cap = capOf(seg); let rec;
     if (off) rec = { ...fallbackRecord(cap, 'prove disattivate dopo errori ripetuti', 0), why: 'off', ...cs(seg) };
-    else if (sk.skip(seg)) { rec = { b: cap, why: 'skipped', pts: [], est: null, ms: 0, ...cs(seg) }; if (!sk.said) { sk.said = true; log(`prove saltate da qui per i segmenti con bitrate sorgente simile (entro ×${opts.skipSim ?? SCENE.skipSim} di ${mb(sk.ref())} Mbps): ${opts.skipAfter ?? SCENE.skipAfter} segmenti di fila già al limite con VMAF stimato < ${(opts.targetVmaf ?? SCENE.targetVmaf) - (opts.skipGap ?? SCENE.skipGap)} → uso il limite`); } }
+    else if ((skm = sk.skip(seg)) === 'max') { rec = { b: cap, why: 'skipped', pts: [], est: null, ms: 0, ...cs(seg) }; if (sk.said !== 'max') { sk.said = 'max'; log(`prove saltate da qui per i segmenti con bitrate sorgente simile (entro ×${opts.skipSim ?? SCENE.skipSim} di ${mb(sk.ref())} Mbps): ${opts.skipAfter ?? SCENE.skipAfter} segmenti di fila già al limite con VMAF stimato < ${(opts.targetVmaf ?? SCENE.targetVmaf) - (opts.skipGap ?? SCENE.skipGap)} → uso il limite`); } }
+    else if (skm === 'min') { // v0.40.2 salto simmetrico al minimo
+      rec = { b: Math.min(opts.minBitrate ?? SCENE.floor, cap), why: 'skipped-min', pts: [], est: null, ms: 0, ...cs(seg) };
+      if (sk.said !== 'min') { sk.said = 'min'; log(`prove saltate da qui per i segmenti con bitrate sorgente simile (entro ×${opts.skipSim ?? SCENE.skipSim} di ${mb(sk.ref())} Mbps): ${opts.skipAfter ?? SCENE.skipAfter} segmenti di fila già al minimo con VMAF stimato ≥ ${(opts.targetVmaf ?? SCENE.targetVmaf) + (opts.skipMinGap ?? SCENE.skipMinGap)} → uso il minimo (${mb(rec.b)} Mbps); si riprova se la sorgente cambia molto`); }
+    }
     else {
       try {
         const wp = warmPrior(recs[seg.k - 1], cap, opts.minBitrate ?? SCENE.floor, seg.prior);
@@ -228,27 +237,29 @@ export async function runSceneSearch({ plan, from = 0, saved = {}, deps, ceiling
 }
 
 /**
- * v0.37.4 prove saltate. see(seg, rec) in ordine di segmento; skip(seg) = true se gli ultimi skipAfter segmenti PROVATI sono finiti
+ * v0.37.4 prove saltate. see(seg, rec) in ordine di segmento; skip(seg) = 'max' se gli ultimi skipAfter segmenti PROVATI sono finiti
  * al tetto (clamped-max) con VMAF stimato < target − skipGap, hanno bitrate sorgente simile fra loro, e seg è entro ×skipSim sia
- * del loro riferimento (media geometrica) sia del segmento subito prima. Un segmento diverso si prova: se non finisce al tetto
- * basso la serie si azzera. Segmenti saltati/falliti non cambiano la serie.
+ * del loro riferimento (media geometrica) sia del segmento subito prima. v0.40.2: 'min', simmetrico, se sono finiti al minimo
+ * (clamped-min) con VMAF stimato ≥ target + skipMinGap. Altrimenti false. Un segmento diverso si prova: se non finisce allo stesso
+ * estremo la serie si azzera. Segmenti saltati/falliti non cambiano la serie.
  */
 export function skipTracker(opts = {}) {
-  const K = opts.skipAfter ?? SCENE.skipAfter, gap = opts.skipGap ?? SCENE.skipGap, sim = opts.skipSim ?? SCENE.skipSim, tq = opts.targetVmaf ?? SCENE.targetVmaf;
-  let run = [], prevSrc = 0;
+  const K = opts.skipAfter ?? SCENE.skipAfter, gap = opts.skipGap ?? SCENE.skipGap, mgap = opts.skipMinGap ?? SCENE.skipMinGap, sim = opts.skipSim ?? SCENE.skipSim, tq = opts.targetVmaf ?? SCENE.targetVmaf;
+  let run = [], mode = null, prevSrc = 0;
   const near = (a, b) => a > 0 && b > 0 && Math.abs(Math.log(a / b)) <= Math.log(sim);
   const ref = () => (run.length ? Math.exp(run.reduce((a, x) => a + Math.log(x), 0) / run.length) : 0);
+  const kind = (rec) => (!rec.pts?.length || !rec.est ? null : rec.why === 'clamped-max' && rec.est.q < tq - gap ? 'max' : rec.why === 'clamped-min' && rec.est.q >= tq + mgap ? 'min' : null);
   return {
     said: false, ref,
     see(seg, rec) {
-      const src = seg.srcBitrate;
-      if (rec.why === 'clamped-max' && rec.pts?.length && rec.est && rec.est.q < tq - gap && src > 0) {
-        if (run.length && !near(src, ref())) run = []; // serie solo fra segmenti simili
+      const src = seg.srcBitrate, c = kind(rec);
+      if (c && src > 0) {
+        if (c !== mode || (run.length && !near(src, ref()))) { run = []; mode = c; } // serie solo fra segmenti simili, allo stesso estremo
         run.push(src); if (run.length > K) run.shift();
-      } else if (rec.why !== 'skipped' && rec.why !== 'fallback' && rec.why !== 'off') run = [];
+      } else if (!['skipped', 'skipped-min', 'fallback', 'off'].includes(rec.why)) { run = []; mode = null; }
       prevSrc = src;
     },
-    skip(seg) { return K > 0 && run.length >= K && near(seg.srcBitrate, ref()) && near(seg.srcBitrate, prevSrc); },
+    skip(seg) { return K > 0 && run.length >= K && near(seg.srcBitrate, ref()) && near(seg.srcBitrate, prevSrc) ? mode : false; },
   };
 }
 
@@ -282,14 +293,18 @@ export function timingLine(T, totalMs, nSeg) {
     + ` · altro ${sec(Math.max(0, totalMs - serial))} s${T.liveOff ? ` · misura in diretta disattivata (${T.liveOff})` : ''}`;
 }
 
-/** Riga di log dell'autotest luma (v0.35.2): «prove: luma via canvas GPU|CPU — autotest SSIM CPU a/b dB · GPU c/d dB (Δ max x) · CPU n ms · GPU m ms». */
+/** Riga di log dell'autotest luma (v0.35.2; v0.40.2 + piano Y): «prove: luma via canvas GPU|CPU|piano Y — autotest SSIM CPU a/b dB · GPU c/d dB (Δ max x) [· Y e/f dB (Δ max y)] · CPU n ms · GPU m ms [· Y k ms]». */
 export function lumaTestLine(lc) {
   const f2 = (v) => v.map((x) => x.toFixed(2)).join('/'), ms = (x) => (x >= 10 ? Math.round(x) : x.toFixed(1));
-  const head = `prove: luma via canvas ${lc.path === 'gpu' ? 'GPU' : 'CPU'}`;
+  const head = `prove: luma via ${lc.path === 'gpu' ? 'canvas GPU' : lc.path === 'yplane' ? 'piano Y' : 'canvas CPU'}`;
   const parts = [];
-  if (lc.cpu?.length) parts.push(`autotest SSIM CPU ${f2(lc.cpu)} dB · GPU ${f2(lc.gpu)} dB${Number.isFinite(lc.delta) ? ` (Δ max ${lc.delta.toFixed(2)})` : ''}`);
-  if (Number.isFinite(lc.cpuMs)) parts.push(`CPU ${ms(lc.cpuMs)} ms · GPU ${ms(lc.gpuMs)} ms`);
-  if (lc.path !== 'gpu' && lc.reason) parts.push(lc.reason);
+  if (lc.cpu?.length) {
+    const g = lc.gpu?.length ? ` · GPU ${f2(lc.gpu)} dB${Number.isFinite(lc.delta) ? ` (Δ max ${lc.delta.toFixed(2)})` : ''}` : '';
+    const y = lc.y?.length && lc.y.every(Number.isFinite) ? ` · Y ${f2(lc.y)} dB${Number.isFinite(lc.deltaY) ? ` (Δ max ${lc.deltaY.toFixed(2)})` : ''}` : '';
+    parts.push(`autotest SSIM CPU ${f2(lc.cpu)} dB${g}${y}`);
+  }
+  if (Number.isFinite(lc.cpuMs)) parts.push(`CPU ${ms(lc.cpuMs)} ms${Number.isFinite(lc.gpuMs) ? ` · GPU ${ms(lc.gpuMs)} ms` : ''}${Number.isFinite(lc.yMs) ? ` · Y ${ms(lc.yMs)} ms` : ''}`);
+  if (lc.path === 'cpu' && lc.reason) parts.push(lc.reason);
   return parts.length ? `${head} — ${parts.join(' · ')}` : head;
 }
 
@@ -304,6 +319,38 @@ export function makeCanvasLuma(W, H, factor = SCENE.factor, { gpu = false } = {}
   const ctx = cv.getContext('2d', { willReadFrequently: !gpu, alpha: false }); // gpu: banco di misura (v0.35) e prove se l'autotest a coppie lo consente (v0.35.2, autotestLuma)
   if (!ctx) throw new Error('canvas 2D non disponibile');
   return (frame) => { ctx.drawImage(frame, 0, 0, w, h); return lumaU8FromRGBA(ctx.getImageData(0, 0, w, h).data, w, h); };
+}
+
+/**
+ * v0.40.2 luma dal piano Y (solo 8 bit: NV12/I420 di sdrpath e del VideoDecoder di prova), senza canvas. VideoFrame.copyTo (asincrona)
+ * del rettangolo visibile in un buffer riusato, poi media 2×2 sulla stessa griglia di makeCanvasLuma (⌊W/factor⌋×⌊H/factor⌋; se il frame
+ * è esattamente factor× la griglia è un box filter esatto). Range limitato 16..235 come lumaU8FromRGBA (full range → compresso).
+ * Equivalenza con la canvas sRGB NON presupposta: la decide autotestLuma (|Δ ssimDb| ≤ 0.3 dB). Formati diversi → errore.
+ */
+export const YPLANE_FORMATS = new Set(['NV12', 'I420', 'I420A', 'NV12A', 'I422', 'I444']);
+export function makeYPlaneLuma(W, H, factor = SCENE.factor) {
+  const w = Math.max(8, Math.floor(W / factor)), h = Math.max(8, Math.floor(H / factor));
+  let buf = null;
+  const fn = async (frame) => {
+    if (!YPLANE_FORMATS.has(frame.format)) throw new Error(`piano Y: formato ${frame.format ?? 'nessuno'} non supportato`);
+    const size = frame.allocationSize(); if (!buf || buf.length < size) buf = new Uint8Array(size);
+    const lay = await frame.copyTo(buf);
+    return yPlaneLuma(buf, lay[0].offset, lay[0].stride, frame.visibleRect?.width ?? frame.codedWidth, frame.visibleRect?.height ?? frame.codedHeight, w, h, frame.colorSpace?.fullRange === true);
+  };
+  return fn;
+}
+/** Parte pura di makeYPlaneLuma: piano Y (offset, stride, vw×vh) → luma w×h 16..235 (media 2×2 nel punto ⌊x·vw/w⌋, ⌊y·vh/h⌋). */
+export function yPlaneLuma(b, off, st, vw, vh, w, h, full = false) {
+  const y = new Uint8ClampedArray(w * h), k = 219 / 255, mx = Math.max(0, vw - 2), my = Math.max(0, vh - 2), dx = vw > 1 ? 1 : 0, dy = vh > 1 ? st : 0;
+  const xs = new Int32Array(w); for (let x = 0; x < w; x++) xs[x] = Math.min(mx, Math.floor(x * vw / w));
+  for (let j = 0, o = 0; j < h; j++) {
+    const r = off + Math.min(my, Math.floor(j * vh / h)) * st;
+    for (let x = 0; x < w; x++, o++) {
+      const i = r + xs[x], v = (b[i] + b[i + dx] + b[i + dy] + b[i + dy + dx] + 2) >> 2;
+      y[o] = full ? 16 + v * k : v < 16 ? 16 : v > 235 ? 235 : v;
+    }
+  }
+  return { data: y, width: w, height: h };
 }
 
 // v0.39.1 — ripieghi del decoder DI PROVA (VideoDecoder sui chunk dell'encoder di prova). La prima strategia che decodifica resta per il job.
@@ -350,7 +397,7 @@ export function trialDecFailLine({ e, where, st, cfg, chunk, extra = '' }) {
  * la diretta si spegne per il resto del job.
  */
 export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => false, makeEncoder, colorSpace, stride = SCENE.stride, factor = SCENE.factor, onStat = () => {}, encW = W, encH = H, framerate, verifyOutput,
-  makeDecoder = (init) => new VideoDecoder(init), live = true, maxEnc = () => Infinity, now = () => performance.now(), players = () => 0, lumaFn = null, gpuLumaFn = null, decodeFn = decodeChunks,
+  makeDecoder = (init) => new VideoDecoder(init), live = true, maxEnc = () => Infinity, now = () => performance.now(), players = () => 0, lumaFn = null, gpuLumaFn = null, yLumaFn = null, decodeFn = decodeChunks,
   log = () => {}, diag = () => '' }) {
   // «Riduci a 1080p»: W×H = frame nativi (4K), encW×encH = dimensioni dell'encoder. La luma si prende SEMPRE a 1/factor di encW×encH:
   // sorgente 4K (drawImage ridimensiona) e frame decodificato 1080p finiscono nella stessa griglia → confronto a risoluzione comune.
@@ -401,9 +448,9 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
         if (!L.dec) {
           const t = now();
           L.dec = makeDecoder({
-            output: (f) => { const i = L.idx++; L.chain = L.chain.then(() => {
+            output: (f) => { const i = L.idx++; L.chain = L.chain.then(async () => {
               if (i % stride || !src[i]) return;
-              let t0 = now(); const d = luma(f); T.lumaLive += now() - t0; T.nLive++;
+              let t0 = now(); const d = await luma(f); T.lumaLive += now() - t0; T.nLive++;
               t0 = now(); L.dbs[i / stride] = frameScore(src[i], d).db; T.ssimLive += now() - t0;
             }).catch((e) => { L.err ||= e; }).finally(() => f.close()); },
             error: (e) => { L.err ||= e; } });
@@ -460,7 +507,7 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
           try {
             for (const o of outs) { if (o.err) throw o.err; o.enc.encode(vf, j === 0); }
             // v0.36.3: frame non verificato (skipFrame, frames.isUnverified): niente luma sorgente → escluso dalla metrica
-            if (capture && j % stride === 0 && !skipFrame(vf)) { const t0 = now(); src[j] = luma(vf); T.lumaSrc += now() - t0; T.nSrc++; }
+            if (capture && j % stride === 0 && !skipFrame(vf)) { const t0 = now(); src[j] = await luma(vf); T.lumaSrc += now() - t0; T.nSrc++; }
           } finally { vf.close(); }
           j++; T.frames++;
           const t1 = now(); for (const o of outs) await o.enc.drain(2); T.encWait += now() - t1;
@@ -490,9 +537,9 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
       const src = cache.get(keyOf(w)); if (!src) throw new Error('misura: luma sorgente assente');
       let dbs = [], tIn = 0;
       const t = now();
-      const n = await withStrats('misura dopo', encoded.config, encoded.chunks[0], (cfg) => { dbs = []; return decodeFn(cfg, encoded.chunks, (f, i) => {
+      const n = await withStrats('misura dopo', encoded.config, encoded.chunks[0], (cfg) => { dbs = []; return decodeFn(cfg, encoded.chunks, async (f, i) => {
         if (i % stride !== 0 || !src[i]) return;
-        let t0 = now(); const d = luma(f); const t1 = now(); T.lumaDec += t1 - t0; T.nDec++;
+        let t0 = now(); const d = await luma(f); const t1 = now(); T.lumaDec += t1 - t0; T.nDec++;
         dbs.push(frameScore(src[i], d).db); const t2 = now(); T.ssim += t2 - t1; tIn += t2 - t0;
       }); });
       T.decWait += now() - t - tIn;
@@ -502,7 +549,7 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
       return dbs;
     },
     /** Riscalda la via canvas (primo drawImage di un frame nativo HLG: shader/conversione) prima delle prove. */
-    warm(vf) { const t = now(); luma(vf); T.setup += now() - t; },
+    warm(vf) { const t = now(); const r = luma(vf); r?.then?.(() => {}, () => {}); T.setup += now() - t; },
     /**
      * v0.35 banco di misura (solo log, nessuna scelta automatica): ms mediani per frame della luma attuale (½, canvas CPU
      * willReadFrequently) e di due alternative non adottate (½ su canvas GPU, ¼ su canvas CPU) sullo stesso frame nativo.
@@ -530,13 +577,20 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
      * Encoder e decoder sempre chiusi (finally), uno alla volta, prima di qualsiasi prova. Errori fatali (isFatal: downscale non
      * riuscito, annullamento) rilanciati; ogni altro errore → resta la CPU con il motivo. Da chiamare PRIMA delle prove.
      */
-    async autotestLuma(vf, rates, { maxDelta = 0.3, reps = 3, isFatal = (e) => ['DownscaleError', 'Cancelled', 'BackgroundInterrupt'].includes(e?.name) } = {}) {
+    async autotestLuma(vf, rates, { maxDelta = 0.3, reps = 3, yplane = false, isFatal = (e) => ['DownscaleError', 'Cancelled', 'BackgroundInterrupt'].includes(e?.name) } = {}) {
+      // v0.40.2 yplane (solo 8 bit, index.html sezione 3b): terza via, luma dal piano Y senza canvas (makeYPlaneLuma), stesso criterio della GPU
       if (cache.size) return { path: lumaPath, reason: 'fisso (prove già iniziate)' };
-      let gpu; try { gpu = gpuLumaFn ?? makeCanvasLuma(encW, encH, factor, { gpu: true }); } catch (e) { return { path: lumaPath, reason: `GPU non disponibile (${e?.message || e})` }; }
-      const out = { path: lumaPath, cpu: [], gpu: [], delta: NaN, cpuMs: NaN, gpuMs: NaN };
-      const med = (fn, f) => { const v = []; let r; for (let i = 0; i < reps; i++) { const t = now(); r = fn(f); v.push(now() - t); } v.sort((x, y) => x - y); return { ms: v[v.length >> 1], r }; };
+      let gpu = null, gpuErr = '', yf = null;
+      try { gpu = gpuLumaFn ?? makeCanvasLuma(encW, encH, factor, { gpu: true }); } catch (e) { gpuErr = `GPU non disponibile (${e?.message || e})`; }
+      if (yplane) yf = yLumaFn ?? makeYPlaneLuma(encW, encH, factor);
+      if (!gpu && !yf) return { path: lumaPath, reason: gpuErr };
+      const out = { path: lumaPath, cpu: [], gpu: [], delta: NaN, cpuMs: NaN, gpuMs: NaN, ...(yf ? { y: [], deltaY: NaN, yMs: NaN } : {}) };
+      const med = async (fn, f) => { const v = []; let r; for (let i = 0; i < reps; i++) { const t = now(); r = await fn(f); v.push(now() - t); } v.sort((x, y) => x - y); return { ms: v[v.length >> 1], r }; };
+      let yErr = '';
       try {
-        const c = med(luma, vf), g = med(gpu, vf); out.cpuMs = c.ms; out.gpuMs = g.ms;
+        const c = await med(luma, vf); out.cpuMs = c.ms;
+        let g = null; if (gpu) { g = await med(gpu, vf); out.gpuMs = g.ms; }
+        let yv = null; if (yf) { try { yv = await med(yf, vf); out.yMs = yv.ms; } catch (e) { if (isFatal(e)) throw e; yErr = `piano Y non disponibile (${String(e?.message || e).slice(0, 60)})`; yf = null; } }
         for (const r of rates) {
           // 1) un keyframe codificato con lo stesso encoder delle prove (encoder chiuso prima di creare il decoder)
           const chunks = []; let config = null, err = null, enc = null;
@@ -550,11 +604,15 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
           } finally { try { enc?.close(); } catch {} }
           if (!config || !chunks.length) throw new Error('nessun pacchetto o decoderConfig');
           verifyOutput?.(config); // downscale errato: fatale come nelle prove
-          // 2) decodifica + luma CPU e GPU dello stesso frame decodificato
+          // 2) decodifica + luma CPU, GPU e piano Y dello stesso frame decodificato
           const one = async (cfg) => {
-            let dec = null, derr = null, n = 0, chain = Promise.resolve(), dbC = NaN, dbG = NaN;
+            let dec = null, derr = null, n = 0, chain = Promise.resolve(), dbC = NaN, dbG = NaN, dbY = NaN;
             try {
-              dec = makeDecoder({ output: (f) => { const i = n++; chain = chain.then(() => { if (i > 0) return; dbC = frameScore(c.r, luma(f)).db; dbG = frameScore(g.r, gpu(f)).db; }).catch((e) => { derr ||= e; }).finally(() => f.close()); },
+              dec = makeDecoder({ output: (f) => { const i = n++; chain = chain.then(async () => {
+                if (i > 0) return;
+                dbC = frameScore(c.r, await luma(f)).db; if (g) dbG = frameScore(g.r, await gpu(f)).db;
+                if (yf) { try { dbY = frameScore(yv.r, await yf(f)).db; } catch (e) { yErr ||= `piano Y del frame decodificato: ${String(e?.message || e).slice(0, 60)}`; } }
+              }).catch((e) => { derr ||= e; }).finally(() => f.close()); },
                 error: (e) => { derr ||= e; } });
               dec.configure(cfg);
               for (const ch of chunks) dec.decode(ch);
@@ -562,20 +620,26 @@ export function createTrialDeps({ W, H, frames, frameSource, skipFrame = () => f
               await chain;
             } catch (e) { derr ||= e; } finally { try { if (dec && dec.state !== 'closed') dec.close(); } catch {} }
             if (derr) throw derr;
-            if (!Number.isFinite(dbC) || !Number.isFinite(dbG)) throw new Error('nessun frame decodificato');
-            return [dbC, dbG];
+            if (!Number.isFinite(dbC) || (g && !Number.isFinite(dbG))) throw new Error('nessun frame decodificato');
+            return [dbC, dbG, dbY];
           };
-          const [dbC, dbG] = await withStrats('autotest', config, chunks[0], one); // v0.39.1: stesse strategie delle prove
-          out.cpu.push(dbC); out.gpu.push(dbG);
+          const [dbC, dbG, dbY] = await withStrats('autotest', config, chunks[0], one); // v0.39.1: stesse strategie delle prove
+          out.cpu.push(dbC); if (g) out.gpu.push(dbG); if (out.y) out.y.push(dbY);
         }
-        out.delta = Math.max(...out.cpu.map((x, i) => Math.abs(x - out.gpu[i])));
+        if (gpu) out.delta = Math.max(...out.cpu.map((x, i) => Math.abs(x - out.gpu[i])));
+        if (out.y && !yErr) out.deltaY = Math.max(...out.cpu.map((x, i) => Math.abs(x - out.y[i])));
       } catch (e) {
         if (isFatal(e)) throw e;
         return { ...out, reason: `autotest non riuscito (${String(e?.message || e).slice(0, 80)})` };
       }
-      const ok = out.delta <= maxDelta && out.gpuMs < out.cpuMs;
-      if (ok) { luma = gpu; lumaPath = 'gpu'; }
-      return { ...out, path: lumaPath, reason: ok ? 'SSIM coerente e più veloce' : !(out.delta <= maxDelta) ? `Δ SSIM > ${maxDelta} dB` : 'GPU non più veloce' };
+      // si adotta la via più veloce fra quelle coerenti (|Δ ssimDb| ≤ maxDelta su tutte le coppie) e più veloci della canvas CPU
+      const okG = gpu && out.delta <= maxDelta && out.gpuMs < out.cpuMs, okY = out.y && !yErr && out.deltaY <= maxDelta && out.yMs < out.cpuMs;
+      const why = (d, f, name) => (!(d <= maxDelta) ? `Δ SSIM > ${maxDelta} dB` : `${name} non più veloce`);
+      if (okY && (!okG || out.yMs <= out.gpuMs)) { luma = yf; lumaPath = 'yplane'; }
+      else if (okG) { luma = gpu; lumaPath = 'gpu'; }
+      const rG = gpu ? (okG ? '' : why(out.delta, 0, 'GPU')) : gpuErr, rY = !out.y ? '' : yErr || (okY ? '' : why(out.deltaY, 0, 'piano Y'));
+      const reason = lumaPath !== 'cpu' ? 'SSIM coerente e più veloce' : !out.y ? rG : `GPU: ${rG || 'ok'}; piano Y: ${rY || 'ok'}`;
+      return { ...out, path: lumaPath, reason };
     },
     timing: () => ({ ...T }),
     /** Strategia del decoder di prova in uso (DEC_STRATS) e stato della diretta: per i test e il log. */
