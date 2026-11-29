@@ -976,7 +976,7 @@ function updateCalibUi() {
   ui.setCalib({ share: null });
   if (running || !it) { ui.setCalib({ can: false, ...(running ? {} : { text: CALIB_TXT, kind: '' }) }); return; }
   const f = qFiles.get(it.id), q = it.info?.dur ? quickEstimate(f.size, it.info.dur) : null;
-  ui.setCalib({ can: true, kind: q?.over ? 'warn' : '', text: q ? `«${it.name}»: ${q.n} spezzon${q.n > 1 ? 'i' : 'e'} da ${q.clipS} s (al 30 %${q.n > 1 ? ' e al 70 %' : ''}), originale + 4 codifiche reali (2/4/8/12 Mbps) → previsti ~${fmtCalibMB(q.estBytes)}${q.over ? ' (oltre 20 MB anche al minimo)' : ''}. Modalità e impostazioni correnti.` : CALIB_TXT });
+  ui.setCalib({ can: true, kind: q?.over ? 'warn' : '', text: q ? `«${it.key?.name || f.name}»: ${q.n} spezzon${q.n > 1 ? 'i' : 'e'} da ${q.clipS} s (al 30 %${q.n > 1 ? ' e al 70 %' : ''}), originale + 4 codifiche reali (2/4/8/12 Mbps) → previsti ~${fmtCalibMB(q.estBytes)}${q.over ? ' (oltre 20 MB anche al minimo)' : ''}. Modalità e impostazioni correnti.` : CALIB_TXT });
 }
 async function releaseCalib() {
   if (calib.url) { clearTimeout(calib.urlT); try { URL.revokeObjectURL(calib.url); } catch {} }
