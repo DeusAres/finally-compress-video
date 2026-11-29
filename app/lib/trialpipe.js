@@ -8,7 +8,8 @@ import { worthAfterTrials } from './scenesearch.js?v=0.40.1';
 // Ipotesi (da misurare sul device, riga «prove in parallelo: …» del log): con la pipeline il tempo totale ≈ 1.3 × la sola codifica
 // invece di 1.6 (SCENE.timeFactor). SDR IMG_1631 13 s: prove 1.7 s + codifica 1.6 s; con 1 solo encoder di prova accanto alla finale
 // le prove di un segmento rallentano, ma resta in serie solo la prima (~1/n delle prove) più le attese dell'encoder.
-export const PIPE = Object.freeze({ timeFactor: 1.3, maxTrialEnc: 1 });
+// v0.40.2 misurato su iPhone: nessun guadagno (motore video unico) → timeFactor come le prove in serie (SCENE.timeFactor).
+export const PIPE = Object.freeze({ timeFactor: 1.6, maxTrialEnc: 1 });
 
 /**
  * Pipeline sì/no per questo job. Spenta: in HDR 10 bit (la sorgente sono i player <video> seek+rVFC condivisi con la codifica:

@@ -3,11 +3,11 @@
 // from saved records, fallback on trial errors, per-segment closed-loop controller, summary/log lines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planSceneSegments, centerWindow, runSceneSearch, sceneSummary, sceneLine, lumaU8FromRGBA, warmPrior, timingLine, createTrialDeps, toRecord, lumaTestLine, segmentCap, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, hevcCodecFromHvcC, DEC_STRATS } from './scenesearch.js';
+import { planSceneSegments, centerWindow, runSceneSearch, sceneSummary, sceneLine, lumaU8FromRGBA, warmPrior, timingLine, createTrialDeps, toRecord, lumaTestLine, segmentCap, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, hevcCodecFromHvcC, DEC_STRATS, yPlaneLuma, makeYPlaneLuma, skipTracker, SCENE } from './scenesearch.js';
 import { searchBitrate } from './ratecontrol.js';
 import { planSegments } from './jobstore.js';
 import { nextBitrate, createSegmentRate } from './brctl.js';
-import { DEFAULT_CALIBRATION as CAL } from './quality.js';
+import { DEFAULT_CALIBRATION as CAL, frameScore } from './quality.js';
 
 const fps = 60, N = 12 * fps; // 12 s clip, source ~20 Mbps
 const frames = Array.from({ length: N }, (_, i) => ({ ts: i / fps, dur: 1 / fps, size: (i % 28 === 0 ? 250e3 : 30e3), key: i % 28 === 0 }));
@@ -481,4 +481,84 @@ test('autotestLuma uses the same fallbacks (first decoder of the job) and the tr
   assert.ok(logs.some((l) => /riuscita in autotest/.test(l)));
   const out = await deps.encodeTrial({ startIdx: 0, endIdx: 60 }, [4e6], { stream: [true] });
   assert.equal(out[0].dbs.length, 30, 'live measurement works straight away with the inherited strategy');
+});
+
+// v0.40.2 luma dal piano Y (8 bit) contro la via canvas (simulata: drawImage ½ = media 2×2 di RGB, poi lumaU8FromRGBA)
+function synth(W, H, seed, distort = 0) {
+  const px = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, t = Math.sin((x + seed) / 5) * 60 + Math.cos((y - seed) / 7) * 50 + ((x * 13 + y * 7 + seed) % 23) * 2;
+    const n = distort ? (((x * 31 + y * 17 + seed) % 9) - 4) * distort : 0;
+    px[i] = 120 + t + n; px[i + 1] = 110 + t * 0.8 - n; px[i + 2] = 90 + t * 0.5 + n; px[i + 3] = 255;
+  }
+  return px;
+}
+const canvasHalf = (px, W, H) => { const w = W >> 1, h = H >> 1, o = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) { const a = (yy, xx) => px[((2 * y + yy) * W + 2 * x + xx) * 4 + c]; o[(y * w + x) * 4 + c] = (a(0, 0) + a(0, 1) + a(1, 0) + a(1, 1) + 2) >> 2; }
+  return lumaU8FromRGBA(o, w, h); };
+const nv12 = (px, W, H, S = W + 4) => { const b = new Uint8Array(S * H * 3 / 2).fill(128); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; b[y * S + x] = Math.round(16 + (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) * 219 / 255); } return { b, S }; };
+
+test('v0.40.2 yPlaneLuma: stessa griglia della canvas, ssimDb entro 0.3 dB dalla via canvas su coppie sintetiche', () => {
+  const W = 96, H = 64;
+  for (const [seed, dist] of [[1, 2], [5, 6], [9, 12]]) {
+    const a = synth(W, H, seed), d = synth(W, H, seed, dist);
+    const ca = canvasHalf(a, W, H), cd = canvasHalf(d, W, H);
+    const na = nv12(a, W, H), nd = nv12(d, W, H);
+    const ya = yPlaneLuma(na.b, 0, na.S, W, H, W / 2, H / 2), yd = yPlaneLuma(nd.b, 0, nd.S, W, H, W / 2, H / 2);
+    assert.equal(ya.width, ca.width); assert.equal(ya.height, ca.height);
+    const dc = frameScore(ca, cd).db, dy = frameScore(ya, yd).db;
+    assert.ok(Math.abs(dc - dy) <= 0.3, `seed ${seed}: canvas ${dc.toFixed(2)} vs Y ${dy.toFixed(2)}`);
+  }
+  // full range → compresso a 16..235; limitato → clamp
+  const f = yPlaneLuma(new Uint8Array([0, 0, 255, 255, 0, 0, 255, 255]), 0, 4, 4, 2, 2, 1, true); assert.deepEqual([...f.data], [16, 235]);
+  const l = yPlaneLuma(new Uint8Array([0, 0, 255, 255, 0, 0, 255, 255]), 0, 4, 4, 2, 2, 1); assert.deepEqual([...l.data], [16, 235]);
+});
+
+test('v0.40.2 makeYPlaneLuma: copyTo del frame NV12 (offset/stride dal layout), formato non 8 bit → errore', async () => {
+  const W = 32, H = 16, px = synth(W, H, 3), { b, S } = nv12(px, W, H), off = 8, buf = new Uint8Array(off + b.length); buf.set(b, off);
+  const fr = { format: 'NV12', codedWidth: W, codedHeight: H, visibleRect: { width: W, height: H }, colorSpace: { fullRange: false },
+    allocationSize: () => buf.length, async copyTo(dst) { dst.set(buf); return [{ offset: off, stride: S }, { offset: off + S * H, stride: S }]; } };
+  const r = await makeYPlaneLuma(W, H)(fr);
+  assert.deepEqual([...r.data], [...yPlaneLuma(b, 0, S, W, H, W / 2, H / 2).data]);
+  await assert.rejects(makeYPlaneLuma(W, H)({ ...fr, format: null }), /formato nessuno/);
+  await assert.rejects(makeYPlaneLuma(W, H)({ ...fr, format: 'I420P10' }), /non supportato/);
+});
+
+test('v0.40.2 autotestLuma yplane: coerente e più veloce → piano Y per le prove; incoerente → resta la via migliore; senza opzione invariato', async () => {
+  const mk = (yNoise, yMs = 2) => { const A = fakeWorld(); let clock = 0; const calls = { y: 0 };
+    const lumaAmp = (id, amp, off) => { const d = new Float32Array(256); for (let i = 0; i < 256; i++) d[i] = off + 100 + ((i * 7 + id * 13) % 50) + amp * (((i * 31 + id) % 5) - 2); return { data: d, width: 16, height: 16 }; };
+    const deps = createTrialDeps({ ...A.common, now: () => clock, lumaFn: (f) => { clock += 21; return lumaAmp(f.id, f.noise ? 1 : 0, 0); },
+      gpuLumaFn: (f) => { clock += 21; return lumaAmp(f.id, f.noise ? 1 : 0, 3); }, yLumaFn: async (f) => { clock += yMs; calls.y++; return lumaAmp(f.id, f.noise ? yNoise : 0, -2); } });
+    return { deps, calls, vf: { id: 5, noise: false, close() {} } }; };
+  const A = mk(1); const lc = await A.deps.autotestLuma(A.vf, [8e6, 8e6 / 3], { yplane: true });
+  assert.equal(lc.path, 'yplane'); assert.ok(lc.deltaY <= 0.3); assert.equal(lc.yMs, 2);
+  assert.match(lumaTestLine(lc), /^prove: luma via piano Y — autotest SSIM CPU .* · GPU .* · Y \d+\.\d\d\/\d+\.\d\d dB \(Δ max 0\.\d\d\) · CPU 21 ms · GPU 21 ms · Y 2\.0 ms$/);
+  const n = A.calls.y; await A.deps.encodeTrial({ startIdx: 0, endIdx: 60 }, [4e6], { stream: [true] }); assert.ok(A.calls.y > n, 'prove via piano Y');
+  const B = mk(3); const lb = await B.deps.autotestLuma(B.vf, [8e6, 8e6 / 3], { yplane: true });
+  assert.equal(lb.path, 'cpu'); assert.ok(lb.deltaY > 0.3); assert.match(lb.reason, /piano Y: Δ SSIM > 0\.3 dB/);
+  const C = mk(1); const lnc = await C.deps.autotestLuma(C.vf, [8e6]); assert.equal(lnc.y, undefined); assert.equal(C.calls.y, 0, 'HDR 10 bit: nessuna via Y');
+});
+
+const easyDeps = (calls) => ({ ...stubDeps({ calls }), async measure(w, enc) { const q = 88 + CAL.sd + 10 * Math.log2(enc.b / 0.15e6); return Array.from({ length: 30 }, () => dbFor(q)); } });
+test('v0.40.2 prove saltate al minimo: 2 segmenti di fila al minimo con VMAF ≥ soglia + 6, sorgente simile → il resto al minimo senza prove', async () => {
+  const plan = planSceneSegments(frames, segStarts, 8e6), lines = [], calls = [];
+  const recs = await runSceneSearch({ plan, deps: easyDeps(calls), ceiling: 8e6, log: (t) => lines.push(t) });
+  assert.deepEqual(recs.slice(0, 2).map((r) => r.why), ['clamped-min', 'clamped-min']);
+  assert.ok(recs.slice(0, 2).every((r) => r.est.q >= SCENE.targetVmaf + SCENE.skipMinGap), JSON.stringify(recs[0].est));
+  assert.ok(recs.slice(2).every((r) => r.why === 'skipped-min' && r.b === SCENE.floor && r.ms === 0));
+  assert.equal(new Set(calls.map((c) => c[0])).size, 2, 'prove solo sui primi 2 segmenti');
+  assert.ok(lines.some((l) => /^prove saltate da qui .* già al minimo con VMAF stimato ≥ \d+/.test(l)));
+  assert.ok(lines.some((l) => /prove saltate: i segmenti prima, simili, erano già al minimo/.test(l)));
+  assert.equal(sceneSummary(plan, recs).skippedMin, plan.length - 2);
+});
+
+test('v0.40.2 skipTracker: al minimo con VMAF non abbastanza alto, sorgente che cambia, o serie mista max/min → si prova', () => {
+  const tq = SCENE.targetVmaf, seg = (src) => ({ srcBitrate: src });
+  const minRec = (q) => ({ why: 'clamped-min', pts: [{}], est: { q } }), maxRec = { why: 'clamped-max', pts: [{}], est: { q: tq - 10 } };
+  let t = skipTracker(); t.see(seg(10e6), minRec(tq + 3)); t.see(seg(10e6), minRec(tq + 3)); assert.equal(t.skip(seg(10e6)), false, 'VMAF < soglia + 6');
+  t = skipTracker(); t.see(seg(10e6), minRec(tq + 8)); t.see(seg(10e6), minRec(tq + 8)); assert.equal(t.skip(seg(10e6)), 'min'); assert.equal(t.skip(seg(14e6)), false, 'sorgente ×1.4');
+  t.see(seg(10e6), { why: 'skipped-min' }); assert.equal(t.skip(seg(10e6)), 'min', 'i saltati non azzerano');
+  t.see(seg(10e6), { why: 'searched', pts: [{}], est: { q: tq + 1 } }); assert.equal(t.skip(seg(10e6)), false, 'segmento normale: serie azzerata');
+  t = skipTracker(); t.see(seg(10e6), maxRec); t.see(seg(10e6), minRec(tq + 8)); assert.equal(t.skip(seg(10e6)), false, 'serie mista');
+  t.see(seg(10e6), maxRec); t.see(seg(10e6), maxRec); assert.equal(t.skip(seg(10e6)), 'max');
 });

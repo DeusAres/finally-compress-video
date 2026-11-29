@@ -534,7 +534,7 @@ async function runWith(input, { forceFresh = false } = {}) {
         catch (e) { if (['BackgroundInterrupt', 'Cancelled'].includes(e?.name)) throw e; trialSrc = null; log(`[${clock()}] prove in parallelo: secondo decoder sorgente non disponibile (${e?.name || 'Error'}: ${e?.message || e}) → prove prima della codifica`, 'warn'); }
         if (trialSrc) {
           pipe = createTrialPipe({ from: doneSeg, has: (k) => job.manifest.scene[k] || null, now: () => performance.now() });
-          log(`[${clock()}] prove in parallelo: attive (2 sessioni VT max: ${PIPE.maxTrialEnc} encoder di prova accanto all'encoder finale, bitrate di prova in sequenza; 2 decoder sorgente)`, 'setup');
+          log(`[${clock()}] prove in parallelo: attive (2 sessioni VT max: ${PIPE.maxTrialEnc} encoder di prova accanto all'encoder finale, bitrate di prova in sequenza; 2 decoder sorgente) · nessun guadagno misurato: motore video unico (v0.40.1: prove ed encoder finale si contendono lo stesso VT)`, 'setup');
         }
       }
       if (pipe) sceneShare = 0; // barra: la codifica copre le prove (solo la prima resta in serie)
@@ -568,7 +568,8 @@ async function runWith(input, { forceFresh = false } = {}) {
         try {
           let vf0 = null, lc = null;
           for await (const vf of trialFrames(i0, i0 + 1)) { if (vf0) vf.close(); else vf0 = vf; }
-          if (vf0) { try { try { deps.warm(vf0); } catch {} lc = await deps.autotestLuma(vf0, [...new Set([bitrate, Math.min(bitrate, Math.max(SCENE.floor, bitrate / 3))])]); } finally { vf0.close(); } }
+          // v0.40.2 yplane: a 8 bit la luma può venire dal piano Y (NV12 di sdrpath / del decoder di prova) senza canvas, se l'autotest lo consente
+          if (vf0) { try { try { deps.warm(vf0); } catch {} lc = await deps.autotestLuma(vf0, [...new Set([bitrate, Math.min(bitrate, Math.max(SCENE.floor, bitrate / 3))])], { yplane: true }); } finally { vf0.close(); } }
           if (lc) log(`[${clock()}] ${lumaTestLine(lc)}`);
         } catch (e) { if (['BackgroundInterrupt', 'Cancelled', 'DownscaleError'].includes(e?.name)) throw e; log(`[${clock()}] prove: autotest luma non riuscito (${e?.name || 'Error'}: ${e?.message || e}; frame della sorgente o autotest), proseguo`); }
       } else if (todo) { // v0.35: riscalda i player (seek + rVFC verificato su un frame che non è il primo richiesto) e la via canvas (primo drawImage HLG)

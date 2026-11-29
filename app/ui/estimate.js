@@ -53,9 +53,9 @@ export function saveSpeed(o, fps, totalS) {
 // v0.34.1 su IMG_3053 prove 8.8 s + codifica 4.2 s (2 player) ≈ 3×. v0.35 (prove più veloci, research/12 §12): stima ≈ 1.6×, da
 // rimisurare sul device con la riga «prove: tempi …» del log. Tenere uguale a scenesearch.SCENE.timeFactor.
 export const SCENE_TIME_FACTOR = 1.6;
-// v0.40 «prove in parallelo» (settings.trialPipe, solo SDR / HDR 8 bit): IPOTESI 1.3 (= trialpipe.PIPE.timeFactor), non ancora misurata
-// sul device: resta in serie solo la prima prova + le attese dell'encoder (riga «prove in parallelo: …» del log). In HDR 10 bit nessun effetto.
-export const PIPE_TIME_FACTOR = 1.3;
+// v0.40 «prove in parallelo» (settings.trialPipe, solo SDR / HDR 8 bit). v0.40.2: misurato su iPhone (registrazione schermo PQ 42.5 s,
+// SDR) nessun guadagno: 39.4 s con e senza (prove ed encoder finale si contendono lo stesso VT) → stesso fattore delle prove in serie (guadagno 1.0).
+export const PIPE_TIME_FACTOR = SCENE_TIME_FACTOR;
 export const sceneTimeFactor = ({ trialPipe = false, mode = 'hdr' } = {}) => (trialPipe && fastMode(mode) ? PIPE_TIME_FACTOR : SCENE_TIME_FACTOR);
 /** Tempo totale previsto in secondi + fonte della velocità. sceneQ: tempo del video × SCENE_TIME_FACTOR (variabile). */
 // mode 'sdr' / 'hdr8': velocità della propria classe; qualità per scena ×SCENE_TIME_FACTOR come in HDR (v0.39, prove a 8 bit); downscale = qualunque riduzione (settings.res).
