@@ -6,7 +6,7 @@
 // Con sorgente > 1.5 × 1080p in riproduzione gira UN solo video (il compresso); alla pausa/A/B entrambi si riallineano.
 // v0.41.1 sincronismo: fermo immagine = seek di entrambi + 'seeked' + rVFC (mediaTime) prima di mostrare; offset iniziale compensato;
 // A/B in riproduzione = pausa + allineamento + originale, rilascio = compresso + ripresa; tendina 1080p = aggancio continuo (> 1 frame → seek).
-import { sprite } from './sprite.js?v=0.41.3';
+import { sprite } from './sprite.js?v=0.41.4';
 
 const HEAVY_PX = 1.5 * 1920 * 1080;
 const PLAY = ['cc....', 'ccc...', 'cccc..', 'ccccc.', 'cccccc', 'ccccc.', 'cccc..', 'ccc...', 'cc....'];
@@ -29,7 +29,7 @@ const CSS = `
 .fcv-conf-div::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: var(--px-white, #fff); box-shadow: 0 0 0 2px var(--px-ink, #000); }
 .fcv-conf-div::after { content: "◀ ▶"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 10px 4px; font-size: 14px; letter-spacing: -1px; white-space: nowrap; background: var(--px-white, #fff); color: var(--px-ink, #000); box-shadow: 0 0 0 2px var(--px-ink, #000); }
 .fcv-conf-x { position: absolute; z-index: 5; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); width: 48px; height: 48px; min-width: 48px; padding: 0; margin: 0; }
-.fcv-conf-msg { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 80%; padding: 8px 12px; text-align: center; background: var(--surface, #fffaf0); color: var(--text, #111); box-shadow: var(--px-ring, 0 0 0 2px #000); pointer-events: none; }
+.fcv-conf-msg { position: absolute; z-index: 4; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: 80%; padding: 4px 10px; font-size: var(--fs-sm, 15px); text-align: center; background: var(--surface, #fffaf0); color: var(--text, #111); box-shadow: var(--px-ring, 0 0 0 2px #000); pointer-events: none; }
 .fcv-conf-msg[hidden] { display: none; }
 .fcv-conf-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: var(--surface, #fffaf0); color: var(--text, #111); box-shadow: var(--px-ring, 0 0 0 2px #000); }
 .fcv-conf-bar .px-btn { margin: 0; padding: 6px 12px; flex: none; }
@@ -149,13 +149,13 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     const onS = () => { sk = true; if (Number.isFinite(mt)) fin(); else t2 = setTimeout(fin, 400); };
     const tt = Math.max(0, t); pend.add(fin);
     if (typeof v.requestVideoFrameCallback === 'function') req();
-    v.addEventListener('seeked', onS); t1 = setTimeout(fin, 5000);
+    v.addEventListener('seeked', onS); t1 = setTimeout(fin, 2500);
     try { v.currentTime = tt; } catch { fin(); }
   });
   const snap = (t) => (Math.floor(Math.max(0, t) * fps + 1e-6) + 0.5) / fps; // centro del fotogramma: niente ambiguità sui bordi
 
-  async function alignTo(t, my) { // seek di entrambi allo stesso fotogramma; correzione fine se differiscono > ½ frame
-    const x = snap(Math.min(t, Math.max(0, dur - fd() / 2) || t));
+  async function alignTo(t, my, rep = 0) { // seek di entrambi allo stesso fotogramma; correzione fine se differiscono > ½ frame
+    const x = snap(Math.min(t, Math.max(0, dur - fd() / 2) || t)) + rep * fd() * 0.2;
     [mC, mO] = await Promise.all([seekFrame(vC, x), seekFrame(vO, x + off)]);
     for (let i = 0; i < 3 && my === gen && want == null && !closed; i++) {
       const d = mC - (mO - off); if (Math.abs(d) <= fd() / 2) return true;
@@ -170,12 +170,16 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     if (!ready) return readyP.then(() => work); // prima della misura dell'offset: parte dopo, con l'ultimo target
     if (!work) work = (async () => {
       try {
+        let rep = 0;
         while (want != null && !closed) {
-          const x = want; want = null; const my = ++gen; const ok = await alignTo(x, my);
+          const x = want; want = null; const my = ++gen; const ok = await alignTo(x, my, rep);
           if (closed) return;
+          // watchdog: il frame mostrato è lontano (> 0.5 s) dal punto chiesto → seek di entrambi ripetuto (valore diverso: seek vero)
+          if (want == null && my === gen && Math.abs(mC - snap(Math.min(x, Math.max(0, dur - fd() / 2) || x))) > 0.5 && rep < 2) { rep++; want = x; root.dataset.wd = String(+(root.dataset.wd || 0) + 1); continue; }
+          rep = 0;
           if (want == null && my === gen) { aligned = true; root.dataset.exact = String(ok); uiTime(mC); mark(); apply(); }
         }
-      } finally { work = null; }
+      } finally { work = null; if (scrubWant != null && !closed) scrubPump(); }
     })();
     return work;
   }
@@ -223,7 +227,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     const t0 = vC.currentTime, t = (dur && t0 >= dur - 0.05) ? 0 : t0;
     if (work && t === t0) await work; else if (!aligned || t !== t0) await requestAlign(t);
     if (closed || playing) return;
-    if (hold && mode === 'ab') { hold = false; clearTimeout(forceT); force = false; apply(); msg('Riproduzione sul compresso: tocca per l\'originale (in pausa)'); } // si riproduce il compresso
+    if (hold && mode === 'ab') { hold = false; clearTimeout(forceT); force = false; apply(); } // si riproduce il compresso
     playing = true; resume = false; lastFrame.c = lastFrame.o = lastFrame.wc = lastFrame.wo = NaN; lastFrame.ema = null; lastFrame.n = 0; setPlayIcon();
     try {
       onFrame(vC, 'hC', 'c');
@@ -245,27 +249,32 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   };
   R.play.addEventListener('click', () => { resume = false; if (playing) pauseAlign(); else play(); }, sig);
   // Scorrimento: durante il trascinamento UN solo seek alla volta, solo sul video in primo piano (fastSeek se c'è),
-  // conta solo l'ultima posizione; al rilascio seek preciso + allineamento di entrambi.
-  let scrubbing = false, scrubBusy = false, scrubWant = null, scrubT = 0;
+  // conta solo l'ultima posizione. Il lucchetto si libera a 'seeked' o dopo 300 ms (Safari iOS: 'seeked' può non arrivare).
+  // Fine del trascinamento: debounce 250 ms sull'ultimo 'input' o change/pointerup/touchend/pointercancel → lucchetto azzerato,
+  // seek preciso e allineamento di entrambi (sempre, anche se gli eventi di rilascio si perdono).
+  let scrubBusy = false, scrubWant = null, scrubT = 0, scrubTok = 0, endT = 0;
   const fg = () => (showOrig() ? vO : vC);
   const scrubPump = () => {
-    if (closed || scrubWant == null || scrubBusy) return;
-    if (work) { work.then(scrubPump); return; } // un allineamento in corso: si aspetta
-    const v = fg(), x = scrubWant + (v === vO ? off : 0); scrubWant = null; scrubBusy = true;
-    let d = false, tm = 0; const done = () => { if (d) return; d = true; clearTimeout(tm); v.removeEventListener('seeked', done); scrubBusy = false; if (closed) return; if (scrubWant != null) scrubPump(); else if (!scrubbing) requestAlign(scrubT); };
-    v.addEventListener('seeked', done, sig); tm = setTimeout(done, 3000);
+    if (closed || scrubWant == null || scrubBusy || work) return; // durante un allineamento: lo riprende la fine del trascinamento
+    const v = fg(), x = scrubWant + (v === vO ? off : 0), tok = ++scrubTok; scrubWant = null; scrubBusy = true;
+    let tm = 0; const done = () => { v.removeEventListener('seeked', done); clearTimeout(tm); if (tok !== scrubTok) return; scrubBusy = false; if (!closed) scrubPump(); };
+    v.addEventListener('seeked', done, sig); tm = setTimeout(done, 300);
     try { if (typeof v.fastSeek === 'function') v.fastSeek(x); else v.currentTime = x; } catch { done(); }
   };
-  const scrubEnd = () => { if (!scrubbing) return; scrubbing = false; if (!scrubBusy && scrubWant == null) requestAlign(scrubT); };
+  const scrubEnd = () => {
+    clearTimeout(endT); endT = 0; if (closed || scrubWant == null && !scrubBusy && aligned) return;
+    scrubTok++; scrubBusy = false; scrubWant = null; requestAlign(scrubT); // lucchetto sempre azzerato
+  };
+  const scrubEndSoon = (ms) => { clearTimeout(endT); endT = setTimeout(scrubEnd, ms); };
   R.seek.addEventListener('input', () => {
     updDur(); if (!dur) return; if (playing) pauseAll(); resume = false;
     const t = (+R.seek.value / 1000) * dur; uiTime(t); scrubT = t;
     if (!ready) { requestAlign(t); return; }
-    scrubbing = true; aligned = false; mark(); apply(); scrubWant = t; scrubPump();
+    aligned = false; mark(); apply(); scrubWant = t; scrubPump(); scrubEndSoon(250);
   }, sig);
-  R.seek.addEventListener('change', scrubEnd, sig);
-  for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'keyup', 'blur']) R.seek.addEventListener(ev, () => setTimeout(scrubEnd, 0), sig);
-  const setMode = (m) => { if (mode === m) return; mode = m; hold = false; if (heavy && playing && m === 'wipe') { pauseAlign(); msg('Tendina: fermo immagine (sorgente 4K)'); } apply(); };
+  for (const ev of ['change', 'pointerup', 'pointercancel', 'touchend', 'touchcancel', 'keyup']) R.seek.addEventListener(ev, () => scrubEndSoon(30), sig);
+  const HINT = 'Tocca il video: Originale ↔ Compresso';
+  const setMode = (m) => { if (mode === m) return; mode = m; hold = false; if (m === 'ab') msg(HINT, 2000); if (heavy && playing && m === 'wipe') { pauseAlign(); msg('Tendina: fermo immagine (sorgente 4K)'); } apply(); };
   R.mAB.addEventListener('click', () => setMode('ab'), sig);
   R.mWipe.addEventListener('click', () => setMode('wipe'), sig);
 
@@ -339,7 +348,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   // ---- chiusura ----
   function close() {
     if (closed) return; closed = true;
-    gen++; want = null; clearTimeout(forceT); stopFrameCbs(); cancelAnimationFrame(raf); clearTimeout(msgT); ac.abort();
+    gen++; want = null; scrubWant = null; scrubTok++; clearTimeout(endT); clearTimeout(forceT); stopFrameCbs(); cancelAnimationFrame(raf); clearTimeout(msgT); ac.abort();
     [...pend].forEach((f) => f());
     for (const v of [vC, vO]) { try { v.pause(); } catch {} v.removeAttribute('src'); try { v.load(); } catch {} v.remove(); }
     urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch {} });
@@ -371,7 +380,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     v.addEventListener('error', () => msg(`Video non leggibile (${v === vC ? 'compresso' : 'originale'})`, 0), sig);
   }
   vC.addEventListener('ended', () => { if (playing) pauseAlign(); }, sig);
-  apply(); setPlayIcon(); setT(1, 0, 0); uiTime(0); R.x.focus({ preventScroll: true });
+  apply(); setPlayIcon(); setT(1, 0, 0); uiTime(0); R.x.focus({ preventScroll: true }); msg(HINT, 2000);
   // il compresso mostra il primo fotogramma; per l'originale basta il caricamento (preload) → fermo immagine pronto per entrambi
   return { close, el: root };
 }
