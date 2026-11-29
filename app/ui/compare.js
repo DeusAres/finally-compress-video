@@ -6,7 +6,7 @@
 // Con sorgente > 1.5 × 1080p in riproduzione gira UN solo video (il compresso); alla pausa/A/B entrambi si riallineano.
 // v0.41.1 sincronismo: fermo immagine = seek di entrambi + 'seeked' + rVFC (mediaTime) prima di mostrare; offset iniziale compensato;
 // A/B in riproduzione = pausa + allineamento + originale, rilascio = compresso + ripresa; tendina 1080p = aggancio continuo (> 1 frame → seek).
-import { sprite } from './sprite.js?v=0.41.1';
+import { sprite } from './sprite.js?v=0.41.2';
 
 const HEAVY_PX = 1.5 * 1920 * 1080;
 const PLAY = ['cc....', 'ccc...', 'cccc..', 'ccccc.', 'cccccc', 'ccccc.', 'cccc..', 'ccc...', 'cc....'];
@@ -15,10 +15,10 @@ const X = ['cc...cc', '.cc.cc.', '..ccc..', '...c...', '..ccc..', '.cc.cc.', 'cc
 
 const CSS = `
 .fcv-conf { position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column; background: var(--px-ink, #111); color: var(--text, #fff); font: 400 var(--fs-md, 20px)/1.2 var(--font-body, sans-serif); overscroll-behavior: contain; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.fcv-conf-stage { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; touch-action: none; background: #000; cursor: grab; }
+.fcv-conf-stage { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; background: #000; cursor: grab; }
 .fcv-conf-layer, .fcv-conf-zoom { position: absolute; inset: 0; }
 .fcv-conf-zoom { transform-origin: 50% 50%; will-change: transform; }
-.fcv-conf-v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; }
+.fcv-conf-v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .fcv-conf-lab { position: absolute; top: max(8px, env(safe-area-inset-top)); z-index: 3; padding: 4px 10px; font: 700 var(--fs-md, 20px)/1.1 var(--font-body, sans-serif); background: var(--surface, #fffaf0); color: var(--text, #111); box-shadow: var(--px-ring, 0 0 0 2px #000); pointer-events: none; }
 .fcv-conf-lab[data-k="o"] { left: max(8px, env(safe-area-inset-left)); }
 .fcv-conf-lab[data-k="c"] { right: calc(max(8px, env(safe-area-inset-right)) + 56px); background: var(--accent, #38f); color: var(--accent-text, #fff); }
@@ -100,6 +100,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   let dur = 0, raf = 0, msgT = 0, zs = 1, tx = 0, ty = 0;
   // Sincronismo (v0.41.1). Il fermo immagine è il riferimento: seek di ENTRAMBI + 'seeked' + rVFC (mediaTime) prima di mostrare.
   // off = tempo originale − tempo compresso per lo stesso fotogramma (primo pts/edit list diversi), misurato sul primo frame.
+  let force = false, forceT = 0, touches = 0; const HID = '0.001';
   let ready = false, readyRes = null; const readyP = new Promise((r) => { readyRes = r; });
   let fps = fps0 > 0 ? fps0 : 30, off = 0, aligned = false, want = null, work = null, gen = 0, resume = false, mC = 0, mO = 0;
   const fd = () => 1 / fps;
@@ -121,8 +122,8 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   const apply = () => {
     const w = mode === 'wipe';
     // l'originale si vede solo quando è allineato al compresso (in riproduzione 1080p in tendina: aggancio continuo)
-    const oOk = aligned || (playing && w && !heavy);
-    R.lo.style.opacity = (w || showOrig()) && oOk ? '1' : '0';
+    const oOk = aligned || force || (playing && w && !heavy);
+    R.lo.style.opacity = (w || showOrig()) && oOk ? '1' : HID; // nascosto = opacità minima, mai 0/display:none (Safari iOS: decodifica e rVFC)
     R.lo.style.clipPath = w ? `inset(0 ${(1 - wipe) * 100}% 0 0)` : 'none';
     R.div.hidden = !w; R.div.style.left = `${wipe * 100}%`; R.div.setAttribute('aria-valuenow', String(Math.round(wipe * 100)));
     const so = showOrig() && oOk;
@@ -234,6 +235,8 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   // al rilascio si torna al compresso e si riprende.
   const setHold = (on) => {
     if (hold === on) return; hold = on;
+    clearTimeout(forceT); force = false;
+    if (on && mode === 'ab') forceT = setTimeout(() => { if (hold && !closed) { force = true; apply(); } }, 300); // rVFC che non arriva: si mostra comunque
     if (on && mode === 'ab' && playing) { resume = true; pauseAlign(); }
     apply();
     if (!on && resume) { resume = false; play(); }
@@ -280,7 +283,8 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     if (ptrs.size < 2) pinch = null;
     if (ptrs.size === 1 && g) { const [p] = [...ptrs.values()]; const r = R.stage.getBoundingClientRect(); g = { x: p.x + r.left + r.width / 2, y: p.y + r.top + r.height / 2, moved: true, tx, ty }; }
     if (wasSingle) {
-      setHold(false);
+      // Safari iOS può mandare pointercancel con il dito ancora giù (pressione lunga): si rilascia al touchend
+      if (!(e.type === 'pointercancel' && touches > 0)) setHold(false);
       if (g && !g.moved && e.type === 'pointerup') { // doppio tocco: 1× ↔ 2×
         const t = now(), p = rel(e);
         if (lastTap && t - lastTap.t < 320 && Math.hypot(p.x - lastTap.p.x, p.y - lastTap.p.y) < 30) { zs > 1.01 ? setT(1, 0, 0) : zoomAt(p, 2); lastTap = null; } else lastTap = { t, p };
@@ -290,6 +294,11 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   };
   R.stage.addEventListener('pointerup', up, sig); R.stage.addEventListener('pointercancel', up, sig);
   R.stage.addEventListener('contextmenu', (e) => e.preventDefault(), sig);
+  // touchstart non passivo con preventDefault: niente menu/lente/selezione della pressione lunga (i pointer event restano)
+  R.stage.addEventListener('touchstart', (e) => { touches = e.touches.length; if (e.target !== R.div && !R.div.contains(e.target)) e.preventDefault(); }, { passive: false, signal: ac.signal });
+  const tEnd = (e) => { touches = e.touches.length; if (!touches && !ptrs.size) { g = null; pinch = null; setHold(false); } };
+  R.stage.addEventListener('touchend', tEnd, sig); R.stage.addEventListener('touchcancel', tEnd, sig);
+  R.stage.addEventListener('selectstart', (e) => e.preventDefault(), sig);
   R.stage.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(rel(e), zs * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false, signal: ac.signal });
 
   // ---- divisore tendina ----
@@ -303,7 +312,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   // ---- chiusura ----
   function close() {
     if (closed) return; closed = true;
-    gen++; want = null; stopFrameCbs(); cancelAnimationFrame(raf); clearTimeout(msgT); ac.abort();
+    gen++; want = null; clearTimeout(forceT); stopFrameCbs(); cancelAnimationFrame(raf); clearTimeout(msgT); ac.abort();
     [...pend].forEach((f) => f());
     for (const v of [vC, vO]) { try { v.pause(); } catch {} v.removeAttribute('src'); try { v.load(); } catch {} v.remove(); }
     urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch {} });
@@ -319,7 +328,9 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   }, { capture: true, signal: ac.signal });
 
   // primo allineamento: misura dell'offset sul primo fotogramma di entrambi (stesso contenuto, pts iniziali forse diversi)
-  let nData = 0;
+  // Safari iOS non precarica i dati (loadeddata può non arrivare mai senza seek/play): si parte da loadedmetadata
+  let nMeta = 0, started = false;
+  const start = () => { if (started || closed) return; started = true; first(); };
   const first = async () => {
     aligned = false; mark();
     const x = 0.5 / fps; const [c0, o0] = await Promise.all([seekFrame(vC, x), seekFrame(vO, x)]);
@@ -328,7 +339,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     ready = true; requestAlign(want ?? 0); readyRes();
   };
   for (const v of [vC, vO]) {
-    v.addEventListener('loadeddata', () => { if (++nData === 2) first(); }, { once: true, signal: ac.signal });
+    v.addEventListener('loadedmetadata', () => { if (++nMeta === 2) start(); }, { once: true, signal: ac.signal });
     v.addEventListener('loadedmetadata', () => { updDur(); uiTime(vC.currentTime); }, sig);
     v.addEventListener('error', () => msg(`Video non leggibile (${v === vC ? 'compresso' : 'originale'})`, 0), sig);
   }

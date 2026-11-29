@@ -31,15 +31,15 @@
 // Memoria: la cache della luma sorgente è Uint8 a ½ risoluzione e solo frame pari (1080×1920 → 0.5 MB × 30 =
 // 15 MB per finestra), liberata a fine segmento; chunk di prova ≈ 1–3 MB; encoder/decoder di prova sempre chiusi
 // (finally) PRIMA dell'encode finale, che non coesiste mai con loro (research/12 §7.9, research/03).
-import { searchBitrate, predictBitrate, DEFAULTS as RC } from './ratecontrol.js?v=0.41.1';
-import { frameScore, decodeChunks, pool, estimateVmaf } from './quality.js?v=0.41.1';
+import { searchBitrate, predictBitrate, DEFAULTS as RC } from './ratecontrol.js?v=0.41.2';
+import { frameScore, decodeChunks, pool, estimateVmaf } from './quality.js?v=0.41.2';
 
 export const SCENE = Object.freeze({
   targetVmaf: RC.targetVmaf,   // 88 (BIBBIA §12)
   trialSec: 1.0,               // finestra di prova (research/12 §2/§5)
   stride: 2,                   // metrica su un frame ogni 2 (PLCC 0.958 → 0.956, research/12 §2)
   factor: 2,                   // luma a ½ risoluzione (540×960 per 1080×1920)
-  floor: 2e6,                  // bitrate minimo (ratecontrol DEFAULTS.minBitrate)
+  floor: 2e6,                  // bitrate minimo di base (ratecontrol DEFAULTS.minBitrate); da v0.41.2 per risoluzione/fps: sceneFloor() → opts.floor / opts.minBitrate
   timeFactor: 1.6,             // tempo totale ≈ 1.6× la sola codifica (v0.35, stima research/12 §12; v0.34.1 misurato ≈ 3× su IMG_3053): UI e barra
   maxFails: 2,                 // dopo N segmenti consecutivi falliti le prove si spengono per il resto del job
   // v0.37.4 — tetto dalla sorgente: target del segmento ≤ srcCap × bitrate della sorgente nel segmento (anche a bitrate fisso).

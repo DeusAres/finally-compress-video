@@ -1,11 +1,12 @@
 // UI pixel art di finally-compress-video. Contratto: app/ui/README.md.
 // mountUI(root, handlers) → { setBusy, setDefaults, getSettings, setSaveMessage, reset } (+ coda v0.36: setQueueMode, setQueue, …)
-import { bus } from './bus.js?v=0.41.1';
-import { sprite, SPRITES } from './sprite.js?v=0.41.1';
-import { makeThumb } from './../lib/thumb.js?v=0.41.1';
-import { createLogStore } from './logstore.js?v=0.41.1';
-import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.41.1';
-import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.41.1';
+import { bus } from './bus.js?v=0.41.2';
+import { sprite, SPRITES } from './sprite.js?v=0.41.2';
+import { makeThumb } from './../lib/thumb.js?v=0.41.2';
+import { createLogStore } from './logstore.js?v=0.41.2';
+import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.41.2';
+import { sceneFloor, warn4k } from './../lib/ratecontrol.js?v=0.41.2';
+import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.41.2';
 
 const BITRATES = [4, 6, 8, 10, 12, 14];
 const KEYFRAMES = ['auto', 1, 2, 4, 10];
@@ -547,9 +548,11 @@ export function mountUI(root, handlers = {}, opts = {}) {
     updateEstimate();
   }
   const pixRatio = (s, f) => { const r = resApplies(s.res, f), sh = shortSide(f); if (r === 'orig' || !sh) return 1; const k = r / sh, w = (f.width || 0) * k, h = (f.height || 0) * k; return w && h ? Math.min(1, Math.pow((w * h) / (1920 * 1080), 0.75)) : 1; }; // v0.38: stessa regola dell'encoder (downscale.js resBitrateFactor): bitrate valido per il 1080p, scalato sotto
+  // v0.41.2: minimo per scena a pari risoluzione/fps di uscita (ratecontrol.sceneFloor), in Mbps; il tetto (limite utente) prevale in likelyVideoMbps
+  const outFloorMbps = (s, f) => { const r = resApplies(s.res, f), sh = shortSide(f), k = r === 'orig' || !sh ? 1 : r / sh; return sceneFloor((f.width || 0) * k, (f.height || 0) * k, f.fps) / 1e6; };
   const predictMB = (br = st.settings.bitrateMbps, d = st.file?.durationS) => (d ? estimateOutBytes({ durS: d, videoMbps: br, pixelRatio: pixRatio(st.settings, st.file), audioMode: st.settings.audioMode, aacBps: st.file?.aacBps, apacBps: st.settings.apac ? st.file?.apacBps : 0 }) / 1048576 : null); // formula in estimate.js
   // v0.39.2: con la qualità per scena, peso PROBABILE (mediana appresa o prior) limitato dal tetto; predictMB() resta il tetto
-  const predictLikelyMB = (f = st.file, s = st.settings) => (f?.durationS ? estimateLikelyMB({ mode: s.mode, width: f.width, height: f.height, res: resApplies(s.res, f), downscale: resApplies(s.res, f) !== 'orig' }, { sizeMB: f.sizeMB, durS: f.durationS, audioMode: s.audioMode, aacBps: f.aacBps, apacBps: f.apacBps, apac: s.apac }, s.bitrateMbps * pixRatio(s, f)).mb : null);
+  const predictLikelyMB = (f = st.file, s = st.settings) => (f?.durationS ? estimateLikelyMB({ mode: s.mode, width: f.width, height: f.height, res: resApplies(s.res, f), downscale: resApplies(s.res, f) !== 'orig', floorMbps: outFloorMbps(s, f) }, { sizeMB: f.sizeMB, durS: f.durationS, audioMode: s.audioMode, aacBps: f.aacBps, apacBps: f.apacBps, apac: s.apac }, s.bitrateMbps * pixRatio(s, f)).mb : null);
   const learnBr = (r, f, inf) => { // da una voce finita con qualità per scena: rapporto scelto/sorgente → storia
     if (!st.sceneUsed || !r || r.kept || !(r.outMB > 0)) return;
     const d = inf?.dur || f?.durationS, S = st.settings;
@@ -574,6 +577,9 @@ export function mountUI(root, handlers = {}, opts = {}) {
     if (pct != null && pct < 10) {
       R.warn.hidden = false;
       R.warn.textContent = 'Questo video è già leggero: con questo bitrate il risparmio sarà minimo o nullo. Prova un valore più basso.';
+    } else if (st.file && resApplies(st.settings.res, st.file) === 'orig') { // v0.41.2: solo informazione, nessun cambio automatico del limite
+      const w4 = warn4k(st.file.width, st.file.height, st.settings.bitrateMbps);
+      if (w4) { R.warn.hidden = false; R.warn.textContent = w4; }
     }
   }
   root.querySelector('.fcv-step-set').addEventListener('change', syncSettings);

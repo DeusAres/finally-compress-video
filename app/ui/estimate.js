@@ -1,4 +1,4 @@
-import { predictBitrate } from './../lib/ratecontrol.js?v=0.41.1';
+import { predictBitrate } from './../lib/ratecontrol.js?v=0.41.2';
 // Stima del peso in uscita (usata dalla stima prima dell'avvio, dal controllo spazio e dal confronto finale previsto/reale).
 //
 //   bytes = ( videoMbps·1e6 × 1.03  +  audioBps ) × durata / 8 × 1.002
@@ -95,7 +95,7 @@ export function likelyVideoMbps(o, srcBps, capMbps) {
   if (!(srcBps > 0)) return { mbps: capMbps, learned: false, n: 0 };
   const h = loadRatios(o);
   const raw = h.length ? median(h) * srcBps / 1e6 : predictBitrate(srcBps) / 1e6;
-  return { mbps: Math.min(capMbps, raw), learned: h.length > 0, n: h.length };
+  return { mbps: Math.min(capMbps, Math.max(o.floorMbps || 0, raw)), learned: h.length > 0, n: h.length };
 }
 /** Impara da una voce finita: outMB reale, durS, tracce audio, sizeMB sorgente. Ritorna il rapporto salvato (o null). */
 export function learnBitrate(o, { outMB, sizeMB, durS, audioMode = 'copy', aacBps, apacBps, apac = true }) {

@@ -40,3 +40,6 @@ assert.equal(learnBitrate(hdr, { outMB: 0, ...f }), null);
   assert.equal(sp, sd, 'SDR: la pipeline non accorcia la stima'); assert.equal(PIPE_TIME_FACTOR, SCENE_TIME_FACTOR); assert.equal(hp, hd, 'HDR 10 bit: nessun effetto');
   assert.equal(sceneTimeFactor({ trialPipe: true, mode: 'hdr8' }), PIPE_TIME_FACTOR); assert.equal(sceneTimeFactor({ trialPipe: true, mode: 'hdr' }), SCENE_TIME_FACTOR); }
 console.log('estimate.test OK');
+
+assert.equal(likelyVideoMbps({ mode: 'hdr', floorMbps: 4.8 }, 4e6, 8).mbps, 4.8); // v0.41.2: minimo per risoluzione
+assert.equal(likelyVideoMbps({ mode: 'hdr', floorMbps: 9.5 }, 4e6, 6).mbps, 6); // il tetto prevale

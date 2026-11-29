@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lumaFromPlane, lumaFromRGBA, rotateLuma, ssim, msssim, psnr, frameScore, pool, estimateVmaf, dbForVmaf, toDb, DEFAULT_CALIBRATION as CAL } from './quality.js';
 import { sourceBitrateSeries, detectCuts, segmentScenes, pickTrialWindow } from './scenes.js';
-import { planSegments, searchBitrate, runSearch, solveRate, encodeSchedule, expectedBitrate, predictBitrate, DEFAULTS } from './ratecontrol.js';
+import { planSegments, searchBitrate, runSearch, solveRate, encodeSchedule, expectedBitrate, predictBitrate, DEFAULTS, sceneFloor, warn4k } from './ratecontrol.js';
 
 // ---------- helpers ----------
 function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
@@ -237,3 +237,22 @@ test('predictBitrate: prior ≈ 0.4 × source, clamped', () => {
   assert.equal(estOffset('sdr', 'hdr'), -3); assert.equal(estOffset('pq', 'hdr'), -8); assert.equal(estOffset('pq', 'sdr'), -8);
   console.log('ok stima prudente');
 }
+
+// v0.41.2 — minimo per risoluzione e fps
+test('sceneFloor: 4K24/4K60/1080p30/1080p60/720p, warn4k', () => {
+  const near = (a, b) => Math.abs(a - b) < 0.02e6;
+  assert.ok(near(sceneFloor(3840, 2160, 24), 4.78e6)); assert.ok(near(sceneFloor(2160, 3840, 24), 4.78e6));
+  assert.ok(near(sceneFloor(3840, 2160, 60), 9.51e6)); assert.ok(near(sceneFloor(1920, 1080, 60), 3.36e6));
+  assert.equal(sceneFloor(1920, 1080, 30), 2e6); assert.equal(sceneFloor(1280, 720, 30), 2e6); assert.equal(sceneFloor(0, 0, 30), 2e6);
+  assert.ok(warn4k(3840, 2160, 8) && warn4k(2160, 3840, 6) && !warn4k(3840, 2160, 12) && !warn4k(1920, 1080, 8));
+});
+
+test('searchBitrate con minimo alto (4K): mai sotto il minimo; minimo > tetto → vince il tetto', async () => {
+  const { deps } = world(() => 2e6); // la scena ne vorrebbe solo ~2 Mbps
+  const seg = { trialWindow: { startIdx: 0, endIdx: 60, srcBitrate: 20e6 }, prior: 5e6 };
+  const r = await searchBitrate(seg, deps, { minBitrate: 4.8e6, maxBitrate: 20e6 });
+  assert.ok(r.bitrate >= 4.8e6 - 1e4, `${r.bitrate}`); assert.equal(r.reason, 'clamped-min');
+  const { deps: d2 } = world(() => 2e6);
+  const r2 = await searchBitrate({ ...seg, prior: 4e6 }, d2, { minBitrate: Math.min(4.8e6, 4e6), maxBitrate: 4e6 });
+  assert.ok(r2.bitrate <= 4e6 + 1e4);
+});

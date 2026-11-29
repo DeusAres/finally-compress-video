@@ -10,8 +10,8 @@
 // Everything browser-dependent is INJECTED (deps), so this module runs in Node with stubs
 // (app/lib/ratecontrol.test.mjs). No WebCodecs/DOM access here.
 
-import { segmentScenes, pickTrialWindow } from './scenes.js?v=0.41.1';
-import { DEFAULT_CALIBRATION, VMAF_CAP, pool, estimateVmaf } from './quality.js?v=0.41.1';
+import { segmentScenes, pickTrialWindow } from './scenes.js?v=0.41.2';
+import { DEFAULT_CALIBRATION, VMAF_CAP, pool, estimateVmaf } from './quality.js?v=0.41.2';
 
 export const DEFAULTS = Object.freeze({
   targetVmaf: 88,        // user decision 2026-11-19 (BIBBIA §12): ≈ the verified 8 Mbps file
@@ -31,6 +31,19 @@ export const DEFAULTS = Object.freeze({
   segment: { minSec: 2, maxSec: 4 },
   calibration: DEFAULT_CALIBRATION,
 });
+
+/**
+ * v0.41.2 minimo per risoluzione e fps: 2 Mbps × max(1, (pixel/1080p) × (fps/30))^0.75 (bit/s). Misurato su iPhone (calib_db.csv):
+ * 4K HLG 24 fps vero VMAF 53 a 2 Mbps, 66 a 4, 85 a 8; 1080p 30 fps 82 a 2 Mbps. Il limite dell'utente prevale (chi usa: min(floor, limite)).
+ */
+export function sceneFloor(w, h, fps, base = DEFAULTS.minBitrate) {
+  if (!(w > 0 && h > 0)) return base;
+  return Math.round(base * Math.pow(Math.max(1, (w * h) / (1920 * 1080) * ((fps > 0 ? fps : 30) / 30)), 0.75) / 1e4) * 1e4;
+}
+/** Avviso informativo (nessun cambio automatico): sorgente 4K e limite ≤ 8 Mbps. null se non applicabile. */
+export function warn4k(w, h, limitMbps) {
+  return Math.max(w || 0, h || 0) >= 3840 && limitMbps > 0 && limitMbps <= 8 ? '4K: per il quasi identico (VMAF 88) servono ~10–12 Mbps (misurato)' : null;
+}
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const log2 = Math.log2;

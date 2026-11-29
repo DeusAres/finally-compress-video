@@ -33,6 +33,11 @@ function stubDeps({ failAt = new Set(), speed = 1, calls = [] } = {}) {
   };
 }
 
+test('plan: minimo per risoluzione (floor 4,8 Mbps) alza il prior; se supera il limite vince il limite', () => {
+  const p1 = planSceneSegments(frames, segStarts, 8e6, { floor: 4.8e6 }); p1.forEach((p) => assert.ok(p.prior >= 4.8e6 - 1e4 || p.cap < 4.8e6));
+  const p2 = planSceneSegments(frames, segStarts, 4e6, { floor: 9.5e6 }); p2.forEach((p) => assert.ok(p.prior <= 4e6));
+});
+
 test('plan: one search segment per export segment, centred 1 s window, prior capped at the user bitrate', () => {
   const plan = planSceneSegments(frames, segStarts, 8e6);
   assert.equal(plan.length, segStarts.length);
