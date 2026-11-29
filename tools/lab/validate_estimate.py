@@ -160,10 +160,10 @@ def rows(res, seg):
                 wa = est_db(db, *window(s, e, fps, 0.25)); wb = est_db(db, *window(s, e, fps, 0.75))
                 wh1 = est_db(db, *window(s, e, fps, 0.25, 0.5)); wh2 = est_db(db, *window(s, e, fps, 0.75, 0.5))
                 full = est_db(db, s, e)
-                out.append(dict(id=cid, type=c['type'], mode=c['mode'], vt=c.get('vt', False), mbps=r['mbps'], seg=si, dur=(e - s) / fps, true=true,
+                out.append(dict(id=cid, type=c['type'] + (' scuro' if c['stats']['meanY'] < 40 else ''), mode=c['mode'], vt=c.get('vt', False), mbps=r['mbps'], seg=si, dur=(e - s) / fps, true=true,
                                 db1=w1[0], p5=w1[1], db2=(wa[0] + wb[0]) / 2, db2h=(wh1[0] + wh2[0]) / 2, dbfull=full[0]))
     return out
-def est(db): return CAL['a'] + CAL['b'] * db
+def est(db): return min(100.0, CAL['a'] + CAL['b'] * db)  # stima limitata a 100 (SSIM~1 -> dB 60 darebbe 278)
 def stats(rs, key='db1'):
     if not rs: return None
     e = np.array([est(r[key]) for r in rs]); t = np.array([r['true'] for r in rs]); err = e - t
@@ -204,6 +204,11 @@ def report(res, seg):
         for k in ('db1', 'db2', 'db2h', 'dbfull'):
             e = np.array([est(r[k]) - r['true'] for r in g]); v.append((np.sqrt((e ** 2).mean()), e.std()))
         print(f'{t:22s} n={len(g):3d} ' + ' | '.join(f'{a:5.2f} (sd {s:4.2f})' for a, s in v))
+    print('## 7440: bias stima-vero per bitrate, x265 (profilo VT) vs VT reale, segmenti ~%g s' % seg)
+    for mb in (3, 5, 8, 12):
+        g = [r for r in R if r['id'] == 'cam7440' and r['mbps'] == mb]; print(f'x265 {mb:2d}M', fmt(stats(g)))
+    for mb in (4, 6, 8, 10, 12):
+        g = [r for r in R if r['id'] == f'vt:7440_{mb}M']; print(f'VT   {mb:2d}M', fmt(stats(g)))
     print('## per clip x tipo (bias stima-vero)')
     for cid in res:
         g = [r for r in R if r['id'] == cid]; s = stats(g)
