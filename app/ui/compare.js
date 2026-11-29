@@ -1,12 +1,12 @@
 // «Confronta» (v0.40.5): popup a tutto schermo originale ↔ compresso per una voce della coda.
 // Due <video> NATIVI (nessun canvas: l'HDR resta HDR): originale = File sorgente, compresso = File del risultato (OPFS).
-// Modi: «A/B» (tenendo premuto si vede l'originale) e «Tendina» (divisore trascinabile, originale a sinistra).
-// Zoom 1×–4× sincronizzato (due dita / doppio tocco / rotella) con lo stesso transform sui due video.
+// Modi: «A/B» (un tocco alterna originale ↔ compresso) e «Tendina» (divisore trascinabile, originale a sinistra).
+// Zoom 1×–4× sincronizzato (due dita / rotella) con lo stesso transform sui due video.
 // Risorse: alla chiusura pause + removeAttribute('src') + load(), revoke degli URL, elementi e listener rimossi (AbortController).
 // Con sorgente > 1.5 × 1080p in riproduzione gira UN solo video (il compresso); alla pausa/A/B entrambi si riallineano.
 // v0.41.1 sincronismo: fermo immagine = seek di entrambi + 'seeked' + rVFC (mediaTime) prima di mostrare; offset iniziale compensato;
 // A/B in riproduzione = pausa + allineamento + originale, rilascio = compresso + ripresa; tendina 1080p = aggancio continuo (> 1 frame → seek).
-import { sprite } from './sprite.js?v=0.41.2';
+import { sprite } from './sprite.js?v=0.41.3';
 
 const HEAVY_PX = 1.5 * 1920 * 1080;
 const PLAY = ['cc....', 'ccc...', 'cccc..', 'ccccc.', 'cccccc', 'ccccc.', 'cccc..', 'ccc...', 'cc....'];
@@ -23,6 +23,7 @@ const CSS = `
 .fcv-conf-lab[data-k="o"] { left: max(8px, env(safe-area-inset-left)); }
 .fcv-conf-lab[data-k="c"] { right: calc(max(8px, env(safe-area-inset-right)) + 56px); background: var(--accent, #38f); color: var(--accent-text, #fff); }
 .fcv-conf-lab[hidden] { display: none; }
+.fcv-conf[data-mode="ab"] .fcv-conf-lab { padding: 8px 16px; font-size: calc(var(--fs-md, 20px) * 1.6); }
 .fcv-conf-div { position: absolute; top: 0; bottom: 0; z-index: 2; width: 44px; margin-left: -22px; touch-action: none; cursor: ew-resize; }
 .fcv-conf-div[hidden] { display: none; }
 .fcv-conf-div::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: var(--px-white, #fff); box-shadow: 0 0 0 2px var(--px-ink, #000); }
@@ -96,11 +97,11 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   if (app) app.inert = true;
   const htmlOv = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden';
 
-  let mode = 'ab', hold = false, wipe = 0.5, playing = false, heavy = (width * height) > HEAVY_PX, closed = false;
+  let mode = 'ab', hold = false /* A/B: true = si vede l'originale */, wipe = 0.5, playing = false, heavy = (width * height) > HEAVY_PX, closed = false;
   let dur = 0, raf = 0, msgT = 0, zs = 1, tx = 0, ty = 0;
   // Sincronismo (v0.41.1). Il fermo immagine è il riferimento: seek di ENTRAMBI + 'seeked' + rVFC (mediaTime) prima di mostrare.
   // off = tempo originale − tempo compresso per lo stesso fotogramma (primo pts/edit list diversi), misurato sul primo frame.
-  let force = false, forceT = 0, touches = 0; const HID = '0.001';
+  let force = false, forceT = 0, touches = 0;
   let ready = false, readyRes = null; const readyP = new Promise((r) => { readyRes = r; });
   let fps = fps0 > 0 ? fps0 : 30, off = 0, aligned = false, want = null, work = null, gen = 0, resume = false, mC = 0, mO = 0;
   const fd = () => 1 / fps;
@@ -123,10 +124,11 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     const w = mode === 'wipe';
     // l'originale si vede solo quando è allineato al compresso (in riproduzione 1080p in tendina: aggancio continuo)
     const oOk = aligned || force || (playing && w && !heavy);
-    R.lo.style.opacity = (w || showOrig()) && oOk ? '1' : HID; // nascosto = opacità minima, mai 0/display:none (Safari iOS: decodifica e rVFC)
-    R.lo.style.clipPath = w ? `inset(0 ${(1 - wipe) * 100}% 0 0)` : 'none';
+    // v0.41.3: A/B = la stessa tendina (un solo strato con clip-path) con larghezza 0 % / 100 %: nessun ramo diverso
+    const k = !oOk ? 0 : w ? wipe : showOrig() ? 1 : 0;
+    R.lo.style.opacity = '1'; R.lo.style.clipPath = `inset(0 ${(1 - k) * 100}% 0 0)`; root.dataset.mode = mode; root.dataset.k = String(k);
     R.div.hidden = !w; R.div.style.left = `${wipe * 100}%`; R.div.setAttribute('aria-valuenow', String(Math.round(wipe * 100)));
-    const so = showOrig() && oOk;
+    const so = showOrig() && k > 0;
     R.labO.hidden = w ? false : !so; R.labC.hidden = w ? false : so;
     R.mAB.setAttribute('aria-pressed', String(!w)); R.mWipe.setAttribute('aria-pressed', String(w));
     vO.muted = !so; vC.muted = so;
@@ -221,7 +223,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     const t0 = vC.currentTime, t = (dur && t0 >= dur - 0.05) ? 0 : t0;
     if (work && t === t0) await work; else if (!aligned || t !== t0) await requestAlign(t);
     if (closed || playing) return;
-    if (hold && mode === 'ab') { resume = true; return; } // si sta guardando l'originale: si riparte al rilascio
+    if (hold && mode === 'ab') { hold = false; clearTimeout(forceT); force = false; apply(); msg('Riproduzione sul compresso: tocca per l\'originale (in pausa)'); } // si riproduce il compresso
     playing = true; resume = false; lastFrame.c = lastFrame.o = lastFrame.wc = lastFrame.wo = NaN; lastFrame.ema = null; lastFrame.n = 0; setPlayIcon();
     try {
       onFrame(vC, 'hC', 'c');
@@ -231,8 +233,8 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     aligned = false; mark(); apply();
     if (!raf) raf = requestAnimationFrame(loop);
   }
-  // A/B: in pausa lo scambio è solo visibilità (entrambi già allineati); in riproduzione → pausa, allineamento, originale;
-  // al rilascio si torna al compresso e si riprende.
+  // A/B (tocco = alterna): in pausa lo scambio è solo il clip (entrambi già allineati); in riproduzione → pausa, allineamento,
+  // originale; al ritorno al compresso si riprende.
   const setHold = (on) => {
     if (hold === on) return; hold = on;
     clearTimeout(forceT); force = false;
@@ -242,7 +244,27 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     if (!on && resume) { resume = false; play(); }
   };
   R.play.addEventListener('click', () => { resume = false; if (playing) pauseAlign(); else play(); }, sig);
-  R.seek.addEventListener('input', () => { updDur(); if (!dur) return; if (playing) pauseAll(); resume = false; const t = (+R.seek.value / 1000) * dur; uiTime(t); requestAlign(t); }, sig);
+  // Scorrimento: durante il trascinamento UN solo seek alla volta, solo sul video in primo piano (fastSeek se c'è),
+  // conta solo l'ultima posizione; al rilascio seek preciso + allineamento di entrambi.
+  let scrubbing = false, scrubBusy = false, scrubWant = null, scrubT = 0;
+  const fg = () => (showOrig() ? vO : vC);
+  const scrubPump = () => {
+    if (closed || scrubWant == null || scrubBusy) return;
+    if (work) { work.then(scrubPump); return; } // un allineamento in corso: si aspetta
+    const v = fg(), x = scrubWant + (v === vO ? off : 0); scrubWant = null; scrubBusy = true;
+    let d = false, tm = 0; const done = () => { if (d) return; d = true; clearTimeout(tm); v.removeEventListener('seeked', done); scrubBusy = false; if (closed) return; if (scrubWant != null) scrubPump(); else if (!scrubbing) requestAlign(scrubT); };
+    v.addEventListener('seeked', done, sig); tm = setTimeout(done, 3000);
+    try { if (typeof v.fastSeek === 'function') v.fastSeek(x); else v.currentTime = x; } catch { done(); }
+  };
+  const scrubEnd = () => { if (!scrubbing) return; scrubbing = false; if (!scrubBusy && scrubWant == null) requestAlign(scrubT); };
+  R.seek.addEventListener('input', () => {
+    updDur(); if (!dur) return; if (playing) pauseAll(); resume = false;
+    const t = (+R.seek.value / 1000) * dur; uiTime(t); scrubT = t;
+    if (!ready) { requestAlign(t); return; }
+    scrubbing = true; aligned = false; mark(); apply(); scrubWant = t; scrubPump();
+  }, sig);
+  R.seek.addEventListener('change', scrubEnd, sig);
+  for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'keyup', 'blur']) R.seek.addEventListener(ev, () => setTimeout(scrubEnd, 0), sig);
   const setMode = (m) => { if (mode === m) return; mode = m; hold = false; if (heavy && playing && m === 'wipe') { pauseAlign(); msg('Tendina: fermo immagine (sorgente 4K)'); } apply(); };
   R.mAB.addEventListener('click', () => setMode('ab'), sig);
   R.mWipe.addEventListener('click', () => setMode('wipe'), sig);
@@ -256,13 +278,14 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
   };
   const rel = (e) => { const r = R.stage.getBoundingClientRect(); return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 }; };
   const zoomAt = (p, s2) => { const s = clamp(s2, 1, 4), k = s / zs; setT(s, p.x - (p.x - tx) * k, p.y - (p.y - ty) * k); };
-  const ptrs = new Map(); let g = null, pinch = null, lastTap = null;
+  const ptrs = new Map(); let g = null, pinch = null, lastTog = 0, tch = null;
+  const tap = () => { const t = now(); if (t - lastTog < 400 || mode !== 'ab') return; lastTog = t; setHold(!hold); }; // pointerup e touchend: uno solo vale
   R.stage.addEventListener('pointerdown', (e) => {
     if (e.target === R.div || R.div.contains(e.target)) return;
     try { R.stage.setPointerCapture(e.pointerId); } catch {}
     ptrs.set(e.pointerId, rel(e));
-    if (ptrs.size === 1) { g = { x: e.clientX, y: e.clientY, moved: false, tx, ty, p: rel(e) }; setHold(true); }
-    else if (ptrs.size === 2) { setHold(false); const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: zs, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx, ty }; g && (g.moved = true); }
+    if (ptrs.size === 1) { g = { x: e.clientX, y: e.clientY, moved: false, tx, ty, p: rel(e), t: now() }; }
+    else if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: zs, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, tx, ty }; g && (g.moved = true); }
     e.preventDefault();
   }, sig);
   R.stage.addEventListener('pointermove', (e) => {
@@ -272,7 +295,7 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
       const s = clamp(pinch.s * d / pinch.d, 1, 4), k = s / pinch.s;
       setT(s, m.x - (pinch.m.x - pinch.tx) * k, m.y - (pinch.m.y - pinch.ty) * k);
     } else if (g) {
-      if (!g.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10) { g.moved = true; setHold(false); g.x = e.clientX; g.y = e.clientY; g.tx = tx; g.ty = ty; }
+      if (!g.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10) { g.moved = true; g.x = e.clientX; g.y = e.clientY; g.tx = tx; g.ty = ty; }
       if (g.moved && zs > 1) setT(zs, g.tx + (e.clientX - g.x), g.ty + (e.clientY - g.y));
     }
   }, sig);
@@ -283,20 +306,24 @@ export function openCompare({ src, out, name = '', width = 0, height = 0, fps: f
     if (ptrs.size < 2) pinch = null;
     if (ptrs.size === 1 && g) { const [p] = [...ptrs.values()]; const r = R.stage.getBoundingClientRect(); g = { x: p.x + r.left + r.width / 2, y: p.y + r.top + r.height / 2, moved: true, tx, ty }; }
     if (wasSingle) {
-      // Safari iOS può mandare pointercancel con il dito ancora giù (pressione lunga): si rilascia al touchend
-      if (!(e.type === 'pointercancel' && touches > 0)) setHold(false);
-      if (g && !g.moved && e.type === 'pointerup') { // doppio tocco: 1× ↔ 2×
-        const t = now(), p = rel(e);
-        if (lastTap && t - lastTap.t < 320 && Math.hypot(p.x - lastTap.p.x, p.y - lastTap.p.y) < 30) { zs > 1.01 ? setT(1, 0, 0) : zoomAt(p, 2); lastTap = null; } else lastTap = { t, p };
-      }
+      if (g && !g.moved && e.type === 'pointerup' && now() - g.t < 600) tap(); // tocco: Originale ↔ Compresso
       g = null;
     }
   };
   R.stage.addEventListener('pointerup', up, sig); R.stage.addEventListener('pointercancel', up, sig);
   R.stage.addEventListener('contextmenu', (e) => e.preventDefault(), sig);
   // touchstart non passivo con preventDefault: niente menu/lente/selezione della pressione lunga (i pointer event restano)
-  R.stage.addEventListener('touchstart', (e) => { touches = e.touches.length; if (e.target !== R.div && !R.div.contains(e.target)) e.preventDefault(); }, { passive: false, signal: ac.signal });
-  const tEnd = (e) => { touches = e.touches.length; if (!touches && !ptrs.size) { g = null; pinch = null; setHold(false); } };
+  R.stage.addEventListener('touchstart', (e) => {
+    touches = e.touches.length; const t0 = e.touches[0];
+    tch = touches === 1 && t0 ? { x: t0.clientX, y: t0.clientY, t: now(), ok: true } : (tch && (tch.ok = false), tch);
+    if (e.target !== R.div && !R.div.contains(e.target)) e.preventDefault();
+  }, { passive: false, signal: ac.signal });
+  R.stage.addEventListener('touchmove', (e) => { const t0 = e.touches[0]; if (tch && t0 && Math.hypot(t0.clientX - tch.x, t0.clientY - tch.y) > 10) tch.ok = false; }, sig);
+  const tEnd = (e) => { // ripiego del tocco se i pointer event non arrivano (Safari iOS)
+    touches = e.touches.length;
+    if (e.type === 'touchend' && !touches && tch?.ok && now() - tch.t < 600 && !(e.target === R.div || R.div.contains(e.target))) tap();
+    if (!touches) { tch = null; if (!ptrs.size) { g = null; pinch = null; } }
+  };
   R.stage.addEventListener('touchend', tEnd, sig); R.stage.addEventListener('touchcancel', tEnd, sig);
   R.stage.addEventListener('selectstart', (e) => e.preventDefault(), sig);
   R.stage.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(rel(e), zs * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false, signal: ac.signal });
