@@ -1,6 +1,6 @@
 // Post-processing of the MP4 produced by Mediabunny (fastStart:false => moov AFTER mdat, so growing/shrinking
 // boxes inside moov never moves mdat and chunk offsets (stco/co64) stay valid).
-import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.39.5';
+import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.39.6';
 
 const fourccBytes = (s) => [s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)];
 function concat(parts) {
@@ -256,7 +256,7 @@ const sel = (moov, trak) => { const n = kidsOf(moov, parseBoxes(moov)[0]).filter
  * QuickTime/AVFoundation cares about (research/04 «Contenitore MOV»):
  *  - mdia/hdlr: source 'mhlr' handler verbatim (manufacturer 'appl', Pascal name «Core Media Video/Audio»);
  *  - minf: media header kept, source data handler 'dhlr'/'alis' + dinf (alis self reference) verbatim, stbl kept;
- *  - video tkhd flags as in the source (0xf: enabled, in movie, in preview, in poster) + 'tapt' (clef/prof/enof =
+ *  - video tkhd flags as in the source (0xf: enabled, in movie, in preview, in poster; 0xf when the source lacks in movie, e.g. MP4) + 'tapt' (clef/prof/enof =
  *    output tkhd dimensions) right after tkhd, as iPhone files;
  *  - hvc1: temporal/spatial quality + compressor name («HEVC») from the source, children in the source order
  *    (hvcC, dvvC, colr, amve...): 'amve'/'pasp'/'fiel' copied from the source when the output has none, 'btrt' dropped;
@@ -322,7 +322,11 @@ export function alignToQuickTime(srcMoov, outMoov, { audioCopied = false } = {})
       let out = kids.map((k) => {
         if (k.type === 'tkhd' && kind === 'video') {
           const b = k.bytes.slice(), tk = kidOf(srcMoov, st, 'tkhd');
-          b.set(srcMoov.subarray(tk.start + tk.hdr + 1, tk.start + tk.hdr + 4), 9); // flags
+          // v0.39.6: flags della sorgente solo se è già una traccia QuickTime «in movie»; una sorgente MP4 (registrazione
+          // dello schermo, ReplayKit: tkhd flags 0x1) darebbe in un MOV una traccia video «non nel filmato/anteprima/poster»
+          // (audio 0x3) → su iPhone lo scorrimento avanti/indietro impazzisce. In quel caso 0xf come i MOV della fotocamera.
+          const sf = srcMoov.subarray(tk.start + tk.hdr + 1, tk.start + tk.hdr + 4);
+          b.set(sf[2] & 2 ? sf : [0, 0, 0xf], 9); // flags
           return { type: 'tkhd', bytes: b };
         }
         return k.type === 'mdia' ? { type: 'mdia', bytes: fixMdia(k.bytes) } : k;

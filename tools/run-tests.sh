@@ -11,6 +11,7 @@ run node app/lib/echo.test.mjs
 run node app/lib/apac.test.mjs
 run node app/lib/passthrough.test.mjs
 run node app/lib/mov.test.mjs
+run node app/lib/screenrec.test.mjs
 run node app/lib/frames.test.mjs
 run node app/lib/sdrpath.test.mjs
 run node app/lib/colorinfo.test.mjs
