@@ -200,6 +200,12 @@ function template(opts) {
           <label class="fcv-radio"><input type="radio" name="fcv-npar" value="3"><div><b>3 player</b><i>sperimentale</i></div></label>
         </div>
       </fieldset>
+      <fieldset class="fcv-field fcv-calib">
+        <legend class="px-label">Sviluppatore</legend>
+        <button type="button" class="px-btn fcv-sm" data-ref="calibBtn" disabled>Taratura (per lo sviluppatore)</button>
+        <p class="fcv-calib-txt" data-ref="calibTxt">Sul primo video in coda: spezzoni originali + codifiche reali a 2/4/8/12 Mbps in un .zip (≤ ~20 MB) da mandare per ritarare la stima della qualità.</p>
+        <button type="button" class="px-btn px-btn--ok fcv-sm" data-ref="calibShare" hidden>Condividi bundle</button>
+      </fieldset>
     </div>
   </details>
 </section>
@@ -1017,6 +1023,8 @@ export function mountUI(root, handlers = {}, opts = {}) {
     else dl();
   }
   R.saveLog.addEventListener('click', saveLogFile);
+  R.calibBtn.addEventListener('click', () => handlers.onCalib?.(readSettings())); // v0.41 taratura
+  R.calibShare.addEventListener('click', () => handlers.onCalibShare?.());
   function setSaveCopyMsg(t) { R.copyMsg.textContent = t; clearTimeout(st.copyT); st.copyT = setTimeout(() => { R.copyMsg.textContent = ''; }, 3000); }
   R.copy.addEventListener('click', copyLog);
   R.errCopy.addEventListener('click', () => { R.logBox.open = true; copyLog(); });
@@ -1104,6 +1112,12 @@ export function mountUI(root, handlers = {}, opts = {}) {
     setDefaults(s = {}) { Object.assign(DEFAULTS, s); writeSettings({ ...readSettings(), ...s }); },
     // --- estensioni ---
     getSettings: () => readSettings(),
+    /** v0.41 taratura: {text, can (tasto attivo), share (etichetta del tasto «Condividi», null = nascosto), kind ''|'warn'|'bad'}. */
+    setCalib({ text, can, share, kind = '' } = {}) {
+      if (text != null) { R.calibTxt.textContent = text; R.calibTxt.dataset.kind = kind; }
+      if (can != null) R.calibBtn.disabled = !can;
+      if (share !== undefined) { R.calibShare.hidden = !share; if (share) R.calibShare.textContent = share; }
+    },
     /** Offerta di ripresa per il file scelto: {name, done, total, settings} oppure null (nasconde). */
     setResume,
     /** Messaggio nel pannello di avanzamento (default «Tieni l'app aperta…»); kind '' | 'warn' | 'bad'. Testo vuoto = default. */

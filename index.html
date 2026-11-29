@@ -34,13 +34,16 @@ import { startKeepAlive } from './app/lib/keepalive.js?v=0.40.4';
 import { unlock as chimeUnlock, askNotify, done as chimeDone, fail as chimeFail } from './app/lib/chime.js?v=0.40.4';
 import { createPip, pipSupported, pipClip } from './app/lib/pip.js?v=0.40.4';
 import { createTrialPipe, pipeDecision, pipeLine, PIPE } from './app/lib/trialpipe.js?v=0.40.4';
-import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE } from './app/lib/scenesearch.js?v=0.40.4';
+import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE, centerWindow, hevcCodecFromHvcC } from './app/lib/scenesearch.js?v=0.40.4';
 import { inspectMovie, judgeOrigin } from './app/lib/origin.js?v=0.40.4';
 import { newQueue, addItems, removeItem, retryItem, nextItem, matchFiles, restoreQueue, uniqueOutName, readyToSave, keepNames as queueKeep, itemLabel, queueStats, summaryLines, findItem, fmtPct, ST } from './app/lib/queue.js?v=0.40.4';
 import { loadQueue, saveQueue } from './app/lib/queuestore.js?v=0.40.4';
 import { ledger, STATE, scanAll, freeSpace, clearAll, removeItem as storageRemove, lossLines, groupItems, fmtBytes } from './app/lib/storage.js?v=0.40.4';
 import { mountUI } from './app/ui/ui.js?v=0.40.4';
 import { bus, emit } from './app/ui/bus.js?v=0.40.4';
+import { planCalib, quickEstimate, estRecord, bundleName, fmtCalibMB } from './app/lib/calib.js?v=0.40.4';
+import { createZip } from './app/lib/zip.js?v=0.40.4';
+import { DEFAULT_CALIBRATION, VMAF_CAP } from './app/lib/quality.js?v=0.40.4';
 import * as MB from './vendor/mediabunny-1.65.1.min.mjs';
 installMediaDiag(); // v0.36.2: conteggio di <video>/<audio> (anche fuori dal DOM) e codec aperti → riga «risorse:» nel log
 const $ = (id) => document.getElementById(id);
@@ -72,6 +75,7 @@ let qIdNext = 1; // v0.39.5: id delle voci unici fra code diverse della sessione
 const qFiles = new Map(), qOuts = new Map(), qUrls = new Map(); // id → File sorgente · File risultato (OPFS) · {url, t} download di ripiego
 let outOpfsName = '', outNameHook = null; // nome OPFS del risultato dell'ultima run; hook per nomi unici nella coda
 const MB_ = 1048576;
+let calib = { file: null, name: '', opfs: '', url: null, urlT: 0 }; // v0.41 taratura: bundle ZIP in OPFS da condividere
 // Interruzione da background: durante la fase video l'attesa del seek corrente viene abortita al volo (hidden), poi si riparte dall'ultimo segmento (visible).
 // v0.36.2: i 2 <video> di seek sono RIUSATI per tutta la sessione (coda: stessi elementi per tutte le voci, cambia solo la
 // sorgente; prima 2 nuovi per voce: su iOS il player/decoder di un <video> scartato resta finché il GC non lo raccoglie).
@@ -183,7 +187,7 @@ async function releaseResult() {
   return had && !running ? cleanOpfs(opfsKeep()) : 0;
 }
 // Voci OPFS da non cancellare mai nelle pulizie: il job riprendibile e i risultati della coda non ancora salvati (v0.36).
-const opfsKeep = () => ['jobs', ...queueKeep(Q)];
+const opfsKeep = () => ['jobs', ...queueKeep(Q), ...(calib.opfs ? [calib.opfs] : [])]; // v0.41: bundle di taratura finché non è condiviso
 // v0.38.5: i video sono SEMPRE una coda (anche uno solo): ogni scelta o trascinamento va in coda (onQueueAdd).
 async function onFile(f) { return onQueueAdd(f ? [f] : []); }
 document.addEventListener('change', (e) => { if (e.target?.closest?.('.fcv-step-set') && (file || Q)) updateEstimate(); });
@@ -955,6 +959,188 @@ async function runWith(input, { forceFresh = false } = {}) {
   return { inMB: file.size / MB_, outMB: outFile.size / MB_, savedPct: pct, fileName: outName, sceneBr: sceneSum ? { min: sceneSum.min / 1e6, max: sceneSum.max / 1e6, mean: sceneSum.mean / 1e6 } : undefined };
 }
 
+// =====================================================================================================================
+// TARATURA (v0.41, app/lib/calib.js + zip.js, «Opzioni avanzate → Sviluppatore»): sul primo video in coda, con modalità e
+// impostazioni correnti, 2 spezzoni (30 % e 70 %, dal keyframe; durata ridotta per stare in ~20 MB) → per ognuno l'ORIGINALE
+// (pacchetti della sorgente copiati in un MP4, nessuna ricodifica), le codifiche REALI a 2/4/8/12 Mbps con lo stesso percorso
+// dell'export (stessi frame, risoluzione, colore, encoder, controllo a circuito chiuso) e la stima che l'app avrebbe dato sulla
+// finestra di prova (encodeTrial: ssimDb → VMAF, offset per tipo, tetto). Tutto in un ZIP «store» in OPFS (registro: temporaneo),
+// poi «Condividi bundle» (share sheet, ripiego download); file OPFS e Blob URL liberati dopo. Laboratorio: tools/lab/calib_ingest.py.
+// =====================================================================================================================
+const CALIB_TXT = 'Sul primo video in coda: spezzoni originali + codifiche reali a 2/4/8/12 Mbps in un .zip (≤ ~20 MB) da mandare per ritarare la stima della qualità.';
+const calibTarget = () => (Q ? Q.items.find((it) => qFiles.has(it.id) && it.status !== ST.RUN) || null : null);
+function updateCalibUi() {
+  if (!ui?.setCalib) return;
+  const it = calibTarget();
+  if (calib.file) { ui.setCalib({ can: !running && !!it, share: `Condividi bundle (${fmtCalibMB(calib.file.size)})` }); return; }
+  ui.setCalib({ share: null });
+  if (running || !it) { ui.setCalib({ can: false, ...(running ? {} : { text: CALIB_TXT, kind: '' }) }); return; }
+  const f = qFiles.get(it.id), q = it.info?.dur ? quickEstimate(f.size, it.info.dur) : null;
+  ui.setCalib({ can: true, kind: q?.over ? 'warn' : '', text: q ? `«${it.name}»: ${q.n} spezzon${q.n > 1 ? 'i' : 'e'} da ${q.clipS} s (al 30 %${q.n > 1 ? ' e al 70 %' : ''}), originale + 4 codifiche reali (2/4/8/12 Mbps) → previsti ~${fmtCalibMB(q.estBytes)}${q.over ? ' (oltre 20 MB anche al minimo)' : ''}. Modalità e impostazioni correnti.` : CALIB_TXT });
+}
+async function releaseCalib() {
+  if (calib.url) { clearTimeout(calib.urlT); try { URL.revokeObjectURL(calib.url); } catch {} }
+  const nm = calib.opfs; calib = { file: null, name: '', opfs: '', url: null, urlT: 0 };
+  if (nm) { try { await (await navigator.storage.getDirectory()).removeEntry(nm); } catch {} ledger.drop('opfs', nm); }
+}
+function onCalib(s) {
+  if (running || !ui) return; const it = calibTarget(); if (!it) return;
+  const f = qFiles.get(it.id); file = f; info = null;
+  beginSession(s, f); logPrefix = '[taratura] '; // SINCRONO nel tap, come l'export (PiP, keep-alive, wake lock)
+  (async () => { await releasing; await releaseCalib(); return runCalib(f); })()
+    .then((r) => { ui.setCalib({ text: `Bundle pronto: ${fmtCalibMB(r.size)} (${r.clips} spezzon${r.clips > 1 ? 'i' : 'e'} da ${r.clipS} s${r.fallback ? ' · ⚠️ H.264 al posto di HEVC: solo prova' : ''}). Tocca «Condividi bundle».`, kind: r.fallback ? 'warn' : '' }); },
+      (e) => { logFailure(e); ui.setCalib({ text: e?.name === 'Cancelled' ? 'Taratura annullata.' : `Taratura non riuscita: ${e?.name || 'Error'}: ${e?.message || e}`, kind: 'bad' }); })
+    .finally(async () => { logPrefix = ''; await endSession(); ui.setBusy(false); updateCalibUi(); });
+}
+function onCalibShare() { // SINCRONO nel tap (user activation)
+  const f = calib.file; if (!f) return;
+  if (navigator.canShare?.({ files: [f] })) {
+    navigator.share({ files: [f], title: 'Taratura Finally Compress' }).then(() => { log(`taratura: bundle condiviso (${fmtCalibMB(f.size)}), file liberato`); releaseCalib().then(updateCalibUi); },
+      (e) => { if (e?.name !== 'AbortError') ui.setCalib({ text: 'Condivisione non riuscita: ' + (e?.message || e), kind: 'bad' }); });
+    return;
+  }
+  if (calib.url) { clearTimeout(calib.urlT); URL.revokeObjectURL(calib.url); }
+  const u = calib.url = URL.createObjectURL(f), nm = calib.name;
+  calib.urlT = setTimeout(() => { if (calib.url === u) releaseCalib().then(updateCalibUi); }, 60000); // download già partito: OPFS e Blob URL liberati
+  const a = Object.assign(document.createElement('a'), { href: u, download: nm }); document.body.appendChild(a); a.click(); a.remove();
+  ui.setCalib({ text: `Download di ${nm} avviato (il file si libera fra 60 s).`, kind: '' });
+}
+async function runCalib(f) {
+  TSTART = performance.now(); await acquireWake();
+  const T0 = performance.now(), hdr8 = cfg.mode === 'hdr8', sdr = cfg.mode === 'sdr' || hdr8, MODE = cfg.mode;
+  setProg('analisi', 0, 'taratura: lettura pacchetti');
+  const input = new MB.Input({ source: new MB.BlobSource(f), formats: MB.ALL_FORMATS });
+  let zst = null, sdrSrc = null, deps = null, video = null, ok = false;
+  vidRun = new AbortController(); if (document.hidden) vidRun.abort();
+  try {
+    const vt = await input.getPrimaryVideoTrack(); if (!vt) throw new Error('nessuna traccia video');
+    const srcCs = await vt.getColorSpace(), codec = await vt.getCodec(), dW = await vt.getDisplayWidth(), dH = await vt.getDisplayHeight();
+    let rot = 0; try { rot = (await vt.getRotation()) || 0; } catch {} if (![0, 90, 180, 270].includes(rot)) rot = 0;
+    const readF = async (o, l) => new Uint8Array(await f.slice(o, o + l).arrayBuffer());
+    const loc = await locateMoov(readF, f.size), srcMoov = loc ? await readF(loc.offset, loc.size) : null;
+    const dvBox = srcMoov ? extractDoviConfigBox(srcMoov) : null, srcHdrBoxes = srcMoov ? videoEntryBoxes(srcMoov) : [];
+    const pk = [];
+    for await (const p of new MB.EncodedPacketSink(vt).packets(undefined, undefined, { metadataOnly: true })) {
+      pk.push({ ts: p.timestamp, dur: p.duration, size: p.byteLength ?? p.data?.byteLength ?? 0, key: p.type === 'key' });
+      if (pk.length % 512 === 0) { checkCancel(); await new Promise((r) => setTimeout(r)); }
+    }
+    pk.sort((a, b) => a.ts - b.ts); const frames = pk.filter((p) => p.ts >= 0), NF = frames.length; if (!NF) throw new Error('nessun fotogramma presentabile');
+    const durS = frames.reduce((a, x) => a + x.dur, 0), fpsEst = NF / durS, framerate = avgFramerate(NF, durS), plan = planCalib(frames);
+    const CP = colorPlan(sdr ? cfg.mode : 'hdr', srcCs, { scaled: !hdr8 });
+    log(`TARATURA ${VER}: modalità ${MODE}, sorgente ${codec} ${dW}×${dH} ${CP.label}${dvBox ? ' (Dolby Vision: RPU non copiati nelle codifiche, non cambiano i pixel)' : ''} · ${plan.clips.length} spezzon${plan.clips.length > 1 ? 'i' : 'e'} da ~${plan.clipS} s · bitrate ${plan.rates.map((r) => r / 1e6).join('/')} Mbps · previsti ${fmtCalibMB(plan.estBytes)}${plan.over ? ' ⚠️ oltre il budget anche al minimo' : ''}`, 'setup');
+    // sorgente dei frame: la stessa dell'export (8 bit: VideoDecoder + WebGPU; 10 bit: <video> seek + rVFC)
+    if (sdr) sdrSrc = await openSdrSource({ MB, track: vt, tonemap: !hdr8, plan: CP, pqPeak: pqPeakNits(srcHdrBoxes), log: (t, c) => log(`[${clock()}] ${MODE}: ${t}`, c), diag: () => mediaDiagLine('decoder sorgente fallito') });
+    else { video = await openPlayer(0, vidRun.signal); cur.video = video; }
+    const W = sdr ? sdrSrc.width : video.videoWidth, H = sdr ? sdrSrc.height : video.videoHeight;
+    const ds = sdr ? resDims(W, H, sdrRes(cfg)) : cfg.downscale ? downscaleDims(W, H) : null, dsOn = !!ds, outW = ds ? ds.width : W, outH = ds ? ds.height : H;
+    if (hdr8) Object.assign(CP, colorPlan('hdr8', srcCs, { scaled: dsOn }));
+    const EST_OFF = estOffset(CP.kind, hdr8 ? 'hdr8' : cfg.mode === 'sdr' ? 'sdr' : 'hdr');
+    const vc = sdr ? await pickSdrCodec(outW, outH, framerate) : { kind: 'hevc' }, hevc = vc.kind === 'hevc';
+    if (!hevc) log(`taratura: ${vc.codec} ⚠️ HEVC non codificabile in questo browser: H.264 solo per prova (Safari usa HEVC), segnato nel meta.json`, 'warn');
+    const mkEnc = sdr ? (o) => createHevcEncoder({ ...o, codec: vc.codec, extra: vc.extra }) : (o) => createHevcEncoder(o);
+    const keyEvery = cfg.keyframeS === 'auto' ? autoKeyEvery({ nKeys: frames.filter((x) => x.key).length, nFrames: NF, fps: fpsEst, width: dW, height: dH }).keyEvery : Math.max(1, Math.round(cfg.keyframeS * 60));
+    const reopen = async () => { video = await openPlayer(0, vidRun.signal, { fresh: true }); cur.video = video; return video; };
+    const onReopen = (p, e) => log(`[${clock()}] ⚠️ player: ${e?.message || e} → ricreo il <video>`);
+    const listOf = (a, b) => frames.slice(a, b).map((x) => ({ ts: Math.round(x.ts * 1e6), dur: Math.round(x.dur * 1e6) }));
+    const frameSrc = (a, b, trial) => { if (sdr) return sdrSrc.frames(listOf(a, b), {}, vidRun.signal, { width: outW, height: outH });
+      const st = newStats(); st.players = [st]; return seekFrames(video, listOf(a, b), st, vidRun.signal, trial ? { onBad: 'mark', reopenBad: false, base: a, reopen, onReopen } : { reopen, onReopen, base: a }); };
+    deps = createTrialDeps({ W: sdr ? outW : W, H: sdr ? outH : H, frames, frameSource: (a, b) => frameSrc(a, b, true), skipFrame: isUnverified, makeEncoder: mkEnc, encW: outW, encH: outH, framerate,
+      log: (t) => log(`[${clock()}] ${t}`), diag: () => mediaDiagLine('decoder di prova fallito'), live: true, colorSpace: CP.cs ? { ...CP.cs } : undefined });
+    const name = bundleName(MODE, VER); zst = await openOpfsStore(name); calib.opfs = zst.name;
+    let zpos = 0; const zip = createZip({ write: async (u8) => { await zst.write(zpos, u8); zpos += u8.length; } });
+    const dc0 = await vt.getDecoderConfig(); if (!dc0) throw new Error('configurazione del decoder sorgente assente');
+    if (/^dvh/.test(dc0.codec || '') && dc0.description) dc0.codec = hevcCodecFromHvcC(new Uint8Array(ArrayBuffer.isView(dc0.description) ? dc0.description.buffer.slice(dc0.description.byteOffset, dc0.description.byteOffset + dc0.description.byteLength) : dc0.description)) || 'hvc1.2.4.L153.B0';
+    const mp4 = async (kind, packets, rotation) => { // [{data|packet, ...}] in ordine di decodifica → MP4 in memoria
+      const target = new MB.BufferTarget(), out = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+      const vs = new MB.EncodedVideoPacketSource(kind); out.addVideoTrack(vs, rotation ? { rotation } : undefined); cur.output = out; await out.start();
+      for (const [i, q] of packets.entries()) await vs.add(q.pkt, i === 0 ? { decoderConfig: q.cfg } : undefined);
+      vs.close(); await out.finalize(); cur.output = null; return new Uint8Array(target.buffer);
+    };
+    const origOf = async (c) => { // pacchetti sorgente dal keyframe dello spezzone fino al keyframe dopo la fine (o +0.5 s), senza i leading
+      const sink = new MB.EncodedPacketSink(vt), t0 = frames[c.startIdx].ts, t1 = c.endIdx < NF ? frames[c.endIdx].ts : Infinity;
+      const key = await sink.getKeyPacket(t0 + 1e-6, { verifyKeyPackets: true }) || await sink.getFirstPacket(), list = [];
+      let bytes = 0, inClip = 0;
+      for await (const p of sink.packets(key)) {
+        if (list.length && ((p.type === 'key' && p.timestamp >= t1 - 1e-6) || p.timestamp >= t1 + 0.5)) break;
+        if (p.timestamp < t0 - 1e-6) continue;
+        list.push({ pkt: p.clone({ timestamp: p.timestamp - t0 }), cfg: dc0 }); bytes += p.byteLength ?? p.data?.byteLength ?? 0; if (p.timestamp < t1 - 1e-6) inClip++;
+      }
+      return { data: await mp4(codec, list, rot), packets: list.length, inClip, bytes };
+    };
+    const encodeOf = async (c, R) => { // codifica reale: stesso encoder e controllo a circuito chiuso dell'export (un segmento)
+      const chunks = []; let err = null, dc = null, nC = 0, wB = 0, wD = 0, wN = 0, enc = null;
+      const rc = createSegmentRate(() => R, sdr ? SDR.r0 : 1), brWin = sdr ? sdrWindow(fpsEst) : BR_WINDOW; let curBr = rc.configured(0); const br0 = curBr;
+      enc = mkEnc({ width: outW, height: outH, bitrate: curBr, framerate, onError: (x) => { err ||= x; }, onChunk: (chunk, meta) => {
+        if (err) return; const s = frames[c.startIdx + nC]; if (!s) { err = new Error('l\'encoder ha prodotto più pacchetti dei fotogrammi'); return; }
+        const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
+        if (!dc) { const d = meta?.decoderConfig; if (!d?.description) { err = new Error('decoderConfig assente nel primo pacchetto'); return; }
+          const desc = new Uint8Array(ArrayBuffer.isView(d.description) ? d.description.buffer.slice(d.description.byteOffset, d.description.byteOffset + d.description.byteLength) : d.description);
+          dc = { codec: d.codec, codedWidth: outW, codedHeight: outH, description: CP.vui && hevc ? patchHvcC(desc, CP.vui) : desc, colorSpace: CP.cs ? { ...CP.cs } : undefined }; }
+        const body = hevc ? stripParameterSets(data) : data;
+        chunks.push({ pkt: new MB.EncodedPacket(body, chunk.type, s.ts - frames[c.startIdx].ts, s.dur), cfg: dc, n: body.length }); nC++;
+        wB += data.length; wD += s.dur; wN++;
+        if (wN >= brWin) { curBr = rc.update(0, realBitrate(wB, wD)); try { enc.setBitrate(curBr); } catch (x) { err ||= x; } wB = 0; wD = 0; wN = 0; }
+      } });
+      cur.enc = enc;
+      try {
+        let j = 0;
+        for await (const vf of frameSrc(c.startIdx, c.endIdx, false)) { try { if (err) throw err; checkCancel(); enc.encode(vf, j % keyEvery === 0); } finally { vf.close(); } j++; await enc.drain(4); if (j % 10 === 0) await whenVisible(); }
+        await enc.flush(); if (err) throw err;
+      } finally { enc.close(); cur.enc = null; }
+      if (nC !== c.nFrames) throw new Error(`codifica a ${R / 1e6} Mbps: ${nC} pacchetti su ${c.nFrames} fotogrammi`);
+      const bytes = chunks.reduce((a, q) => a + q.n, 0);
+      return { data: await mp4(hevc ? 'hevc' : 'avc', chunks, sdr ? rot : 0), bytes, realBps: Math.round(bytes * 8 / c.durS), nFrames: nC, codec: dc.codec, br0: Math.round(br0), brEnd: Math.round(curBr) };
+    };
+    const steps = plan.clips.length * (1 + 2 * plan.rates.length); let step = 0;
+    const tick = (t) => { setProg('video', step / steps, `taratura: ${t}`); step++; };
+    const clipsMeta = [];
+    for (const [ci, c] of plan.clips.entries()) {
+      const id = `clip${ci + 1}`, w = centerWindow(frames, c.startIdx, c.endIdx), ests = [];
+      // 1. stime dell'app sulla finestra di prova (prima degli encoder finali: mai insieme, come nell'export)
+      for (const R of plan.rates) {
+        tick(`${id} stima ${R / 1e6} Mbps`); await whenVisible();
+        const [r] = await deps.encodeTrial(w, [R], { stream: [true] }); const dbs = r.dbs || await deps.measure(w, r.encoded);
+        ests.push({ ...estRecord(dbs, { offset: EST_OFF }), trialBps: Math.round(r.bitrate), live: !!r.dbs });
+      }
+      try { deps.release(); } catch {}
+      // 2. originale (copia dei pacchetti)
+      tick(`${id} originale`); const o = await origOf(c); await zip.add(`${id}_orig.mp4`, o.data);
+      log(`[${clock()}] ${id}: frame ${c.startIdx}–${c.endIdx} (${c.durS.toFixed(2)} s, sorgente ${(c.srcBps / 1e6).toFixed(1)} Mbps) · originale ${o.packets} pacchetti (${o.inClip} nello spezzone), ${fmtCalibMB(o.data.length)}`);
+      // 3. codifiche reali
+      const encs = [];
+      for (const [ri, R] of plan.rates.entries()) {
+        tick(`${id} codifica ${R / 1e6} Mbps`); await whenVisible();
+        const e = await encodeOf(c, R), fn = `${id}_${R / 1e6}M.mp4`; await zip.add(fn, e.data);
+        const est = ests[ri]; log(`[${clock()}] ${id} ${R / 1e6} Mbps: reale ${(e.realBps / 1e6).toFixed(2)} Mbps (${fmtCalibMB(e.data.length)}) · stima: ssimDb ${est.ssimDb.toFixed(2)}, VMAF ${est.vmaf.toFixed(1)} (grezza ${est.vmafRaw.toFixed(1)}, offset ${EST_OFF}), prova ${(est.trialBps / 1e6).toFixed(2)} Mbps`);
+        encs.push({ file: fn, rate: R, realBps: e.realBps, bytes: e.bytes, fileBytes: e.data.length, nFrames: e.nFrames, codec: e.codec, encStartBps: e.br0, encEndBps: e.brEnd, est });
+      }
+      clipsMeta.push({ id, orig: `${id}_orig.mp4`, origPackets: o.packets, origInClip: o.inClip, origBytes: o.bytes, startIdx: c.startIdx, endIdx: c.endIdx, nFrames: c.nFrames, t0: +c.t0.toFixed(6), durS: +c.durS.toFixed(6),
+        srcBps: Math.round(c.srcBps), keyStart: c.keyStart, keyEnd: c.keyEnd,
+        window: { startIdx: w.startIdx, endIdx: w.endIdx, rel: [w.startIdx - c.startIdx, w.endIdx - c.startIdx], durS: +w.duration.toFixed(6), srcBps: Math.round(w.srcBitrate) }, encodes: encs });
+    }
+    const meta = { kind: 'fcv-calib', v: 1, app: VER, build: BUILD_ID, ua: navigator.userAgent, created: new Date().toISOString(), mode: MODE,
+      colorPlan: { kind: CP.kind, label: CP.label, desc: CP.desc, tag: CP.tag, tone: CP.tone ?? null, cs: CP.cs || null, vui: CP.vui || null, mat2020: !!CP.mat2020 },
+      settings: { mode: cfg.mode, res: cfg.res, downscale: !!cfg.downscale, keyframeS: cfg.keyframeS, bitrateMbps: cfg.bitrateMbps, sceneQ: !!cfg.sceneQ, container: cfg.container },
+      params: { rates: plan.rates, at: plan.at, clipS: plan.clipS, budget: plan.budget, estBytes: plan.estBytes, over: plan.over, keyEvery, rateControl: sdr ? 'brctl r0 1.25, finestra ½ s' : 'brctl finestra 120', trialSec: SCENE.trialSec, stride: SCENE.stride, factor: SCENE.factor, live: true, luma: 'cpu (canvas)' },
+      source: { codec, codecString: dc0.codec, displayW: dW, displayH: dH, frameW: W, frameH: H, rotation: rot, nFrames: NF, durS: +durS.toFixed(4), fps: +fpsEst.toFixed(3), framerate, bps: Math.round(sourceBitrate(frames)), colorSpace: srcCs || null, dv: !!dvBox, hdrBoxes: srcHdrBoxes.length ? describeHdrBoxes(srcHdrBoxes) : '' },
+      out: { width: outW, height: outH, downscaled: dsOn, codec: hevc ? 'hevc' : 'avc', codecString: vc.codec || 'hvc1 (Main10, VT)', bitDepth: sdr ? 8 : 10, h264Fallback: !hevc, rotationInTrack: sdr ? rot : 0 },
+      estimate: { offset: EST_OFF, cap: VMAF_CAP, calibration: { ...DEFAULT_CALIBRATION } }, clips: clipsMeta };
+    await zip.add('meta.json', JSON.stringify(meta, null, 1)); const size = await zip.finish();
+    await zst.flush(); await zst.close(); const f0 = await zst.getFile(); zst = null;
+    ledger.set({ type: 'opfs', path: calib.opfs, kind: 'temp', owner: 'taratura', state: STATE.FREE, size }); // temporaneo: liberabile, si cancella dopo la condivisione
+    calib.file = f0.type === 'application/zip' && f0.name === name ? f0 : new File([f0], name, { type: 'application/zip' }); calib.name = name;
+    setProg('scrittura', 1, 'taratura pronta'); ok = true;
+    log(`TARATURA pronta: ${name} · ${fmtCalibMB(size)} (previsti ${fmtCalibMB(plan.estBytes)}) in ${((performance.now() - T0) / 1000).toFixed(1)} s${hevc ? '' : ' · ⚠️ H.264 (solo prova)'}`, 'summary');
+    return { size, clips: plan.clips.length, clipS: plan.clipS, fallback: !hevc };
+  } finally {
+    try { deps?.release(); } catch {} try { cur.enc?.close(); } catch {} cur.enc = null; try { await cur.output?.cancel(); } catch {} cur.output = null;
+    if (cur.video) { try { releaseVideoElement(cur.video); } catch {} } cur.video = null; vidRun = null;
+    try { sdrSrc?.close(); } catch {} try { input.dispose?.(); } catch {}
+    if (zst) { try { await zst.remove(); } catch {} }
+    if (!ok) await releaseCalib();
+  }
+}
+
 function onSave() {
   // share() va chiamato subito nel tap (user activation ~5 s), senza await prima; promise non attesa per la UI.
   if (!outFile) return;
@@ -990,7 +1176,7 @@ function queueView() {
   return { running: !!qRun, curId: qCurId, msg: qMsg, items: Q.items.map((it) => ({ id: it.id, name: it.key.name, sizeMB: it.key.size / MB_, status: it.status, info: it.info || null,
     fkey: `${it.key.name}|${it.key.size}|${it.key.lastModified}`, result: it.result || null, error: it.error || '', saved: !!it.saved, hasFile: qFiles.has(it.id), file: qFiles.get(it.id) || null, hasOut: qOuts.has(it.id), interrupted: !!it.interrupted, lost: !!it.lost, resume: it.resume || null })) };
 }
-function renderQueue() { if (ui) ui.setQueue(queueView()); }
+function renderQueue() { if (ui) { ui.setQueue(queueView()); updateCalibUi(); } }
 const setQMsg = (text, kind = 'warn') => { qMsg = text ? { text, kind } : null; renderQueue(); };
 const predictFor = (inf, c = cfg, inMB = 0) => (inf?.dur ? { mb: c.sceneQ && inMB > 0 ? estimateLikelyMB({ mode: c.mode, width: inf.W, height: inf.H, downscale: c.downscale, res: c.res }, { sizeMB: inMB, durS: inf.dur, audioMode: c.audioMode, aacBps: inf.aacBps, apacBps: inf.apacBps, apac: c.apac !== false }, c.bitrateMbps).mb : estimateOutBytes({ durS: inf.dur, videoMbps: c.bitrateMbps, audioMode: c.audioMode, aacBps: inf.aacBps, apacBps: c.apac !== false ? inf.apacBps : 0 }) / MB_, // v0.39.2: con sceneQ peso probabile (mediana appresa)
  
@@ -1280,7 +1466,7 @@ async function startQueue(s) {
 ui = mountUI(document.getElementById('app'), {
   onFile, onStart: start, onPip, onCancel() { cancelled = true; log(qRun ? 'Annullamento richiesto per questo video (la coda prosegue)' : 'Annullamento richiesto'); }, onSave,
   onStorageOpen: stRefresh, onStorageAct,
-  onQueueAdd, onQueueRemove, onQueueRetry, onQueueRedo, onQueueStop, onQueueSave, onQueueSaveAll, onQueueClear: clearQueueAll,
+  onQueueAdd, onQueueRemove, onQueueRetry, onQueueRedo, onQueueStop, onQueueSave, onQueueSaveAll, onQueueClear: clearQueueAll, onCalib, onCalibShare,
 }, { version: BUILD_LABEL.startsWith('__') ? VER : BUILD_LABEL, buildId: BUILD_ID });
 ui.setDefaults({ bitrateMbps: 8, keyframeS: 'auto', audioMode: 'copy', bgAudio: false, par2: true, par3: false, apac: true, container: 'mov' });
 // Niente zoom (iOS ignora user-scalable): blocco doppio tocco e pinch.
