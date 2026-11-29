@@ -15,6 +15,7 @@ run node app/lib/screenrec.test.mjs
 run node app/lib/frames.test.mjs
 run node app/lib/sdrpath.test.mjs
 run node app/lib/colorinfo.test.mjs
+run node app/lib/dates.test.mjs
 run node app/lib/thumb.test.mjs
 run node app/lib/origin.test.mjs
 run node --test app/lib/ratecontrol.test.mjs
