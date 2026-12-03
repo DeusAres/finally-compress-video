@@ -162,14 +162,44 @@ export async function warmPlayers(videos, frameFor, signal = null, { tries = 4, 
  * v0.36.3: con `stats` ogni frame è VERIFICATO (verifiedGrab): un frame non verificabile non viene mai consegnato in silenzio.
  * Opzioni: onBad 'fail' (default: errore FramesUnverified) | 'mark' (prove per scena: consegnato e segnato, isUnverified(vf));
  * budget {reopens, max}: ricreazioni del <video> per frame non verificati, condivise dal chiamante (job); reopenBad false: nessuna;
- * base: indice del primo frame (solo per i messaggi).
+ * base: indice del primo frame (solo per i messaggi e per la coda del file).
+ * v0.42.1 fileN (frame totali del FILE, 0 = disattivato) e onTail(info): vedi tailKeeper (ultimi frame non presentabili da Safari).
  */
-export async function* seekFrames(video, frames /* [{ts, dur}] in µs, presentation order */, stats = null, signal = null, { reopen = null, onReopen = () => {}, budget = null, onBad = 'fail', reopenBad = true, base = 0 } = {}) {
+export async function* seekFrames(video, frames /* [{ts, dur}] in µs, presentation order */, stats = null, signal = null, { reopen = null, onReopen = () => {}, budget = null, onBad = 'fail', reopenBad = true, base = 0, fileN = 0, onTail = () => {} } = {}) {
   // stats (optional): verify via rVFC which frame was actually presented after each seek.
   if (stats) { stats.retried ||= 0; stats.prevMT ??= null; }
   frames = withSpan(frames);
-  const grab = verifiedGrab({ get: () => video, set: (v) => { video = v; }, p: 0, reopen, onReopen, stats, budget: reopenBad ? budget : { reopens: 0, max: 0 }, onBad });
-  for (let i = 0; i < frames.length; i++) yield (await grab(frames[i], signal, base + i)).vf;
+  const tk = tailKeeper(stats || {}, fileN, base, frames, onTail);
+  const grab = verifiedGrab({ get: () => video, set: (v) => { video = v; }, p: 0, reopen, onReopen, stats, budget: reopenBad ? budget : { reopens: 0, max: 0 }, onBad, tailFrom: tk.from });
+  try { for (let i = 0; i < frames.length; i++) yield tk.take(await grab(frames[i], signal, base + i), i); } finally { tk.close(); }
+}
+
+/**
+ * v0.42.1 coda del file (log iPhone «Automatic.mp4»: frame 2569 = ULTIMO, mediaTime assente o fermo prima dopo 8 seek e la
+ * ricreazione del player; la ripresa automatica falliva allo stesso modo). Safari non presenta l'ultimo campione quando la traccia
+ * (o l'edit list) finisce prima di pts + durata. SOLO per gli ultimi 3 frame del file (indice ≥ fileN − 3) e SOLO se il frame non
+ * arriva (mediaTime assente o fermo a un frame precedente: verifiedGrab, tailFrom) si RIPETE il frame precedente verificato con
+ * timestamp e durata del frame mancante: numero di frame e durata totale invariati (sync audio, pacchetto k = frame k, segmenti
+ * completi), invece di scartarlo (file più corto, indici dei pacchetti spostati). Tutti gli altri frame: verifica come prima.
+ * stats.tailRepeated [{idx, ts, mt, tries}]; onTail(info) per il log.
+ */
+function tailKeeper(stats, fileN, base, frames, onTail) {
+  const from = fileN > 0 ? fileN - 3 : Infinity; let held = null;
+  return {
+    from,
+    take(g, i) {
+      const idx = base + i, f = frames[i]; let vf = g.vf;
+      if (g.tail) {
+        if (!held) throw framesUnverifiedError(`frame ${idx} (${(f.ts / 1e6).toFixed(3)} s) non verificabile (${desc(f, g.mt)}) e nessun frame precedente da ripetere`);
+        vf = new VideoFrame(held, { timestamp: f.ts, duration: f.dur });
+        const info = { idx, ts: f.ts / 1e6, mt: g.mt, tries: g.tries };
+        (stats.tailRepeated ||= []).push(info); onTail(info);
+      }
+      if (idx + 1 >= from) { try { held?.close(); } catch {} held = vf.clone(); }
+      return vf;
+    },
+    close() { try { held?.close(); } catch {} held = null; },
+  };
 }
 
 /**
@@ -222,7 +252,7 @@ const score = (f, r) => (!r.bad ? -1 : r.mt == null ? 0.5 : Math.abs(r.mt - f.ts
  * (il frame NON va all'encoder); 'mark' → consegnato e segnato (isUnverified); 'return' → restituito bad (decide il chiamante).
  * stats: + recovered (frame recuperati), recoverMs (tempo speso a recuperare), reopenBad, unverified, unvSamples [[i, ts, mt]].
  */
-function verifiedGrab({ get, set = () => {}, p = 0, reopen = null, onReopen = () => {}, stats = null, tries = MAX_BAD_TRIES, budget = null, onBad = 'fail', alive = () => true }) {
+function verifiedGrab({ get, set = () => {}, p = 0, reopen = null, onReopen = () => {}, stats = null, tries = MAX_BAD_TRIES, budget = null, onBad = 'fail', alive = () => true, tailFrom = Infinity }) {
   const raw = reopenGrab(get, set, p, reopen, onReopen, stats);
   budget ||= { reopens: 0, max: MAX_BAD_REOPEN };
   return async (f, signal, idx) => {
@@ -231,6 +261,8 @@ function verifiedGrab({ get, set = () => {}, p = 0, reopen = null, onReopen = ()
     const r0 = await raw(f, signal);
     if (!r0.bad) return r0;
     const t0 = performance.now(); let best = r0, last = r0, k = 0, reopened = 0;
+    // v0.42.1 coda del file: mediaTime assente o fermo a un frame precedente → frame non presentabile (si ripete il precedente, tailKeeper)
+    const tailCand = (x) => onBad === 'fail' && idx != null && idx >= tailFrom && (x.mt == null || x.mt < f.ts / 1e6 - 2e-3);
     const keep = (x) => { last = x; if (score(f, x) < score(f, best)) { best.vf.close(); best = x; } else x.vf.close(); };
     const cycle = async () => {
       for (let j = 1; j <= tries && best.bad && alive() && !signal?.aborted; j++) {
@@ -244,7 +276,7 @@ function verifiedGrab({ get, set = () => {}, p = 0, reopen = null, onReopen = ()
     };
     try {
       await cycle();
-      if (best.bad && reopen && onBad !== 'return' && budget.reopens < budget.max && alive() && !signal?.aborted) {
+      if (best.bad && reopen && onBad !== 'return' && !tailCand(best) && budget.reopens < budget.max && alive() && !signal?.aborted) {
         budget.reopens++; reopened++; stats.reopenBad = (stats.reopenBad || 0) + 1;
         onReopen(p, new Error(`frame ${idx ?? '?'} non verificato dopo ${k + 1} seek (${desc(f, last.mt)})`), budget.reopens);
         set(await reopen(p)); stats.prevMT = prev; k++;
@@ -256,6 +288,7 @@ function verifiedGrab({ get, set = () => {}, p = 0, reopen = null, onReopen = ()
     if (!best.bad) { stats.recovered = (stats.recovered || 0) + 1; stats.prevMT = best.mt; return best; }
     stats.prevMT = prev;
     if (onBad === 'return') return best;
+    if (tailCand(best)) { best.vf.close(); return { vf: null, bad: true, tail: true, mt: best.mt, tries: k + 1 }; }
     stats.unverified = (stats.unverified || 0) + 1;
     if ((stats.unvSamples ||= []).length < 5) stats.unvSamples.push([idx ?? null, +(f.ts / 1e6).toFixed(4), best.mt == null ? null : +best.mt.toFixed(4)]);
     if (onBad === 'fail') {
@@ -281,8 +314,9 @@ function verifiedGrab({ get, set = () => {}, p = 0, reopen = null, onReopen = ()
 export const REJOIN_AFTER = 24;
 export const MAX_REJOIN = 4;
 export const MAX_STRIKES = 2;
-export async function* parallelFrames(videos, frames, stats, signal = null, { maxFlight = 4, onFallback = () => {}, onRejoin = () => {}, rejoinAfter = REJOIN_AFTER, maxRejoin = MAX_REJOIN, reopen = null, onReopen = () => {}, budget = null, onBad = 'fail', reopenBad = true, base = 0 } = {}) {
+export async function* parallelFrames(videos, frames, stats, signal = null, { maxFlight = 4, onFallback = () => {}, onRejoin = () => {}, rejoinAfter = REJOIN_AFTER, maxRejoin = MAX_REJOIN, reopen = null, onReopen = () => {}, budget = null, onBad = 'fail', reopenBad = true, base = 0, fileN = 0, onTail = () => {} } = {}) {
   frames = withSpan(frames);
+  const tk = tailKeeper(stats, fileN, base, frames, onTail);
   videos = [...videos]; // v0.36.2: un player ricreato (reopen) sostituisce il suo elemento solo qui dentro
   const P = videos.length, N = frames.length;
   stats.players = videos.map(() => newStats()); stats.fellBack = false; stats.fallbackReason = ''; stats.falls = 0; stats.rejoined = 0; stats.soloFrames = 0;
@@ -329,7 +363,7 @@ export async function* parallelFrames(videos, frames, stats, signal = null, { ma
       while (next < N) {
         if (signal?.aborted) throw interruptError();
         const r = buf.get(next);
-        if (r) { buf.delete(next); out(r); try { yield r.vf; } finally { next++; notify(); } continue; }
+        if (r) { buf.delete(next); out(r); try { yield tk.take(r, next); } finally { next++; notify(); } continue; }
         if (failed || failures.length) break;
         await wake();
       }
@@ -343,6 +377,7 @@ export async function* parallelFrames(videos, frames, stats, signal = null, { ma
   }
 
   let fail = null;
+  try {
   while (next < N) {
     let act = usable();
     if (act.length > 1 && (!fail || rejoins < maxRejoin)) {
@@ -357,16 +392,17 @@ export async function* parallelFrames(videos, frames, stats, signal = null, { ma
     // un solo player (scelta o fallback): un player SANO, diverso da quello che ha appena fallito se possibile
     const ok = videos.map((_, p) => p).filter((p) => !dead.has(p));
     const sp = ok.find((p) => p !== fail?.p) ?? ok[0] ?? 0, ps = stats.players[sp]; ps.prevMT = null; stats.soloPlayer = sp + 1;
-    const grab = verifiedGrab({ get: () => videos[sp], set: (v) => { videos[sp] = v; }, p: sp, reopen, onReopen, stats: ps, budget, onBad });
+    const grab = verifiedGrab({ get: () => videos[sp], set: (v) => { videos[sp] = v; }, p: sp, reopen, onReopen, stats: ps, budget, onBad, tailFrom: tk.from });
     const again = P > 1 && usable().length > 1 && rejoins < maxRejoin;
     const end = again ? Math.min(N, next + Math.max(1, rejoinAfter)) : N;
     for (; next < end; next++) {
       if (signal?.aborted) throw interruptError();
       let g; try { g = await grab(frames[next], signal, base + next); } finally { sum(); }
       out(g); if (P > 1) stats.soloFrames++;
-      yield g.vf;
+      yield tk.take(g, next);
     }
   }
+  } finally { tk.close(); }
 }
 
 /** Rilascia la sorgente (decoder/player di WebKit): pausa, via src (+ load) e Blob URL revocato. L'elemento resta riusabile. */

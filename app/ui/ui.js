@@ -1,12 +1,12 @@
 // UI pixel art di finally-compress-video. Contratto: app/ui/README.md.
 // mountUI(root, handlers) → { setBusy, setDefaults, getSettings, setSaveMessage, reset } (+ coda v0.36: setQueueMode, setQueue, …)
-import { bus } from './bus.js?v=0.42.0';
-import { sprite, SPRITES } from './sprite.js?v=0.42.0';
-import { makeThumb } from './../lib/thumb.js?v=0.42.0';
-import { createLogStore } from './logstore.js?v=0.42.0';
-import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.42.0';
-import { sceneFloor, warn4k } from './../lib/ratecontrol.js?v=0.42.0';
-import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.42.0';
+import { bus } from './bus.js?v=0.42.1';
+import { sprite, SPRITES } from './sprite.js?v=0.42.1';
+import { makeThumb } from './../lib/thumb.js?v=0.42.1';
+import { createLogStore } from './logstore.js?v=0.42.1';
+import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.42.1';
+import { sceneFloor, warn4k } from './../lib/ratecontrol.js?v=0.42.1';
+import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.42.1';
 
 const BITRATES = [4, 6, 8, 10, 12, 14];
 const KEYFRAMES = ['auto', 1, 2, 4, 10];

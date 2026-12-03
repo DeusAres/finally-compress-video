@@ -30,11 +30,18 @@ const S709 = { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange
   // HDR 10 bit
   let p = colorPlan('hdr', PQ); assert.deepEqual(p.vui, { primaries: 9, transfer: 16, matrix: 9, fullRange: false }); assert.equal(p.cs.transfer, 'pq'); assert.ok(p.hdrBoxes); assert.equal(p.tag, '_PQ'); assert.equal(p.desc, 'HDR PQ 10 bit');
   p = colorPlan('hdr', HLG); assert.equal(p.vui.transfer, 18); assert.equal(p.tag, ''); assert.ok(!p.hdrBoxes);
-  p = colorPlan('hdr', null); assert.equal(p.vui, null); assert.equal(p.cs, null); // sconosciuto: come prima (SPS non toccato)
+  // v0.42.1: senza colr/VUI → assunto SDR BT.709 range limitato, VUI/colr BT.709 in uscita; frame <video> SDR a 8 bit → «SDR», non «SDR10»
+  p = colorPlan('hdr', null); assert.deepEqual(p.vui, { primaries: 1, transfer: 1, matrix: 1, fullRange: false }); assert.equal(p.cs.transfer, 'bt709'); assert.ok(p.assumed);
+  assert.equal(p.label, 'non dichiarato → assunto SDR BT.709'); assert.equal(p.tag, '_SDR'); assert.equal(p.desc, 'SDR BT.709 8 bit'); assert.equal(p.bits, 8);
+  p = colorPlan('hdr', {}); assert.equal(p.kind, 'sdr'); assert.ok(p.assumed);
+  p = colorPlan('hdr', S709, { bits: 10 }); assert.equal(p.tag, '_SDR10'); assert.equal(p.desc, 'SDR BT.709 10 bit'); assert.ok(!p.assumed);
+  p = colorPlan('hdr', P3); assert.equal(p.tag, '_SDR_P3'); assert.equal(p.desc, 'SDR Display P3 8 bit');
+  p = colorPlan('hdr', { primaries: 'bt2020' }); assert.equal(p.vui, null); assert.equal(p.cs.primaries, 'bt2020'); // dichiarato in parte ma non riconosciuto: come prima
   // HDR8
   p = colorPlan('hdr8', PQ); assert.equal(p.vui.transfer, 16); assert.equal(p.cs.transfer, 'pq'); assert.ok(p.mat2020); assert.equal(p.tone, null); assert.ok(p.hdrBoxes); assert.equal(p.tag, '_HDR8_PQ');
   p = colorPlan('hdr8', HLG); assert.deepEqual(p.vui, { primaries: 9, transfer: 18, matrix: 9, fullRange: false }); assert.equal(p.tag, '_HDR8');
-  p = colorPlan('hdr8', null); assert.equal(p.cs.transfer, 'hlg'); assert.equal(p.tag, '_HDR8'); // sconosciuto: etichetta HLG come prima
+  p = colorPlan('hdr8', { primaries: 'bt2020' }); assert.equal(p.cs.transfer, 'hlg'); assert.equal(p.tag, '_HDR8'); // sconosciuto: etichetta HLG come prima
+  p = colorPlan('hdr8', null); assert.equal(p.cs.transfer, 'bt709'); assert.equal(p.tag, '_8bit'); assert.ok(p.assumed); // non dichiarato: SDR BT.709
   p = colorPlan('hdr8', { ...S709, matrix: 'smpte170m', fullRange: true }, { scaled: true }); assert.equal(p.cs.matrix, 'bt709'); assert.equal(p.cs.fullRange, false); assert.ok(!p.mat2020);
   p = colorPlan('hdr8', { ...S709, matrix: 'smpte170m', fullRange: true }, { scaled: false }); assert.equal(p.cs.matrix, 'smpte170m'); assert.equal(p.cs.fullRange, true);
   // SDR

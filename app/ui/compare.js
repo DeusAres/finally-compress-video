@@ -9,8 +9,8 @@
 // v0.42.0: motore v2 a orologio unico (app/lib/cmpengine.js: due VideoDecoder, un canvas WebGPU, aggancio per costruzione) con la
 // stessa interfaccia (DOM, stili, gesti); se manca WebGPU/VideoDecoder o il primo paio non arriva → motore <video> qui sotto, invariato.
 // ?cmp=video forza il motore <video>; ?cmpdebug=1 espone window.__cmp (test); ?cmpyuv=label prova la matrice/range veri (diagnosi colore).
-import { sprite } from './sprite.js?v=0.42.0';
-import { openCompareEngine } from './../lib/cmpengine.js?v=0.42.0';
+import { sprite } from './sprite.js?v=0.42.1';
+import { openCompareEngine } from './../lib/cmpengine.js?v=0.42.1';
 
 const HEAVY_PX = 1.5 * 1920 * 1080;
 const PLAY = ['cc....', 'ccc...', 'cccc..', 'ccccc.', 'cccccc', 'ccccc.', 'cccc..', 'ccc...', 'cc....'];

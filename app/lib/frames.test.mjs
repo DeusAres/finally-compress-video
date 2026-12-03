@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 
 const open = new Set();
-globalThis.VideoFrame = class { constructor(src, o) { this.ts = o.timestamp; this.mt = src?._mt; open.add(this); } close() { open.delete(this); } };
+globalThis.VideoFrame = class { constructor(src, o) { this.ts = o.timestamp; this.mt = src instanceof VideoFrame ? src.mt : src?._mt; open.add(this); } get timestamp() { return this.ts; } clone() { return new VideoFrame(this, { timestamp: this.ts }); } close() { open.delete(this); } };
 const { warmPlayers, parallelFrames, seekFrames, newStats, _setSeekTimeout, isSeekTimeout, isUnverified, withSpan } = await import('./frames.js');
 _setSeekTimeout(40); // seek «bloccato» in 2×40 ms invece di 2×4 s
 
@@ -87,7 +87,7 @@ const fr = (i) => ({ ts: i * 16667, dur: 16667 });
 // cadono su quel frame (consumati uno per seek, come i mediaTime spostati del log IMG_6887); `always`: indice → spostamento fisso.
 const tick = (n) => Math.round(n * 1e6 / 600);
 function vfrList(n, long = new Set()) { const out = []; let t = tick(600 * 10); for (let i = 0; i < n; i++) { const d = long.has(i) ? 25 : 20; out.push({ ts: tick(Math.round(t * 600 / 1e6)), dur: tick(d) }); t += tick(d); } return out; }
-function gridVideo(list, { glitch = new Map(), always = new Map(), seeks = [] } = {}) {
+function gridVideo(list, { glitch = new Map(), always = new Map(), seeks = [], mute = new Set() } = {}) { // mute: indici senza rVFC (mediaTime assente)
   const ls = new Map(); let cbs = []; const g = new Map([...glitch].map(([k, v]) => [k, [...v]]));
   const v = {
     _mt: null, duration: 30,
@@ -100,7 +100,7 @@ function gridVideo(list, { glitch = new Map(), always = new Map(), seeks = [] } 
       let shown = i; seeks.push(i);
       if (i >= 0 && g.get(i)?.length) shown = i + g.get(i).shift(); else if (always.has(i)) shown = i + always.get(i);
       const mt = shown < 0 ? 9.5 : list[Math.max(0, Math.min(list.length - 1, shown))].ts / 1e6;
-      setTimeout(() => { v._mt = mt; const c = cbs; cbs = []; c.forEach((f) => f(0, { mediaTime: mt })); for (const f of [...(ls.get('seeked') || [])]) f(); }, 0);
+      setTimeout(() => { if (mute.has(i)) { for (const f of [...(ls.get('seeked') || [])]) f(); return; } v._mt = mt; const c = cbs; cbs = []; c.forEach((f) => f(0, { mediaTime: mt })); for (const f of [...(ls.get('seeked') || [])]) f(); }, 0);
     },
   };
   return v;
@@ -190,6 +190,34 @@ function firstBad(list, seeks = []) { // come gridVideo, ma un seek nel frame 0 
   const bad3 = new Map(Array.from({ length: 85 }, (_, k) => [k + 5, 1]));
   const got = await collect(parallelFrames([gridVideo(list), gridVideo(list), gridVideo(list, { always: bad3 })], list, st, null, { maxFlight: 6, rejoinAfter: 8, onFallback: (w, o) => why.push(o.final), onRejoin: (o) => rj.push(o.players) }));
   exact(got, list); assert.equal(st.falls, 2); assert.deepEqual(why, [false, false]); assert.deepEqual(rj, [3, 2]); assert.equal(st.soloFrames, 16);
+  assert.equal(open.size, 0);
+}
+// ---- v0.42.1 ultimo frame non presentabile (log «Automatic.mp4»: frame 2569 = ultimo, mediaTime assente / fermo prima) ----
+// 18) seekFrames: ultimo frame del file con mediaTime assente → nessun errore, ripetuto il precedente (ts e durata del mancante), niente reopen
+{
+  const list = vfrList(20), st = newStats(); st.players = [st]; const tails = [];
+  const got = await collect(seekFrames(gridVideo(list, { mute: new Set([19]) }), list, st, null, { base: 100, fileN: 120, onTail: (t) => tails.push(t), reopen: async () => assert.fail('nessuna ricreazione per la coda') }));
+  exact(got.slice(0, 19), list.slice(0, 19));
+  assert.equal(got.length, 20); assert.equal(got[19].ts, list[19].ts, 'timestamp del frame mancante'); assert.equal(got[19].mt, list[18].ts / 1e6, 'contenuto = frame precedente');
+  assert.equal(tails.length, 1); assert.equal(tails[0].idx, 119); assert.equal(tails[0].mt, null); assert.equal(st.tailRepeated.length, 1);
+  assert.equal(st.unverified || 0, 0); assert.equal(open.size, 0);
+}
+// 19) parallelFrames: ultimo frame fermo al precedente su entrambi i player → fallback, il sequenziale lo ripete; file completo
+{
+  const list = vfrList(30), st = newStats(), last = new Map([[29, -1]]), tails = [];
+  const got = await collect(parallelFrames([gridVideo(list, { always: last }), gridVideo(list, { always: last })], list, st, null, { maxFlight: 4, fileN: 30, onTail: (t) => tails.push(t), reopen: async () => assert.fail('nessuna ricreazione per la coda') }));
+  exact(got.slice(0, 29), list.slice(0, 29)); assert.equal(got[29].ts, list[29].ts); assert.equal(got[29].mt, list[28].ts / 1e6);
+  assert.equal(tails.length, 1); assert.equal(tails[0].idx, 29); assert.equal(open.size, 0);
+}
+// 20) stesso problema su un frame CENTRALE (o con fileN non dato) → errore FramesUnverified come prima
+{
+  const list = vfrList(20), st = newStats(); st.players = [st];
+  await assert.rejects(collect(seekFrames(gridVideo(list, { always: new Map([[9, -1]]) }), list, st, null, { fileN: 20, reopen: async () => gridVideo(list, { always: new Map([[9, -1]]) }) })), (e) => e.name === 'FramesUnverified' && /frame 9 /.test(e.message));
+  const s2 = newStats(); s2.players = [s2];
+  await assert.rejects(collect(seekFrames(gridVideo(list, { mute: new Set([19]) }), list, s2, null)), (e) => e.name === 'FramesUnverified' && /frame 19 /.test(e.message));
+  // spostato in AVANTI sull'ultimo frame: non è «non presentabile» → errore
+  const s3 = newStats(); s3.players = [s3];
+  await assert.rejects(collect(seekFrames(gridVideo(list, { always: new Map([[18, 1]]) }), list, s3, null, { fileN: 20 })), (e) => e.name === 'FramesUnverified' && /frame 18 /.test(e.message));
   assert.equal(open.size, 0);
 }
 console.log('frames.test: OK');

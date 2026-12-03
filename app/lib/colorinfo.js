@@ -43,7 +43,13 @@ export function estOffset(kind, mode) {
   return 0;
 }
 
-export function colorPlan(mode, srcCs, { scaled = false } = {}) {
+/** v0.42.1: sorgente senza colr/VUI (nessuna primaria, transfer, matrice): es. «Automatic.mp4» H.264 SDR. */
+export const undeclared = (cs) => !cs || (!cs.primaries && !cs.transfer && !cs.matrix);
+
+/** bits: bit depth dell'uscita in modalità 'hdr' con sorgente SDR (i frame <video> SDR sono a 8 bit → profilo 1, 8 bit; default 8). */
+export function colorPlan(mode, srcCs, { scaled = false, bits = 8 } = {}) {
+  // v0.42.1: colore non dichiarato → assunto SDR BT.709 range limitato (VUI/colr BT.709 in uscita), come fanno i lettori
+  if (undeclared(srcCs)) { const p = colorPlan(mode, { ...CS709 }, { scaled, bits }); return { ...p, assumed: true, label: 'non dichiarato → assunto SDR BT.709' }; }
   const k = classifyColor(srcCs), src = srcCs || {};
   if (mode === 'sdr') {
     if (k.kind === 'hlg' || k.kind === 'pq')
@@ -64,7 +70,8 @@ export function colorPlan(mode, srcCs, { scaled = false } = {}) {
   // 'hdr' (10 bit, frame nativi del <video>): stessa colorimetria della sorgente, VUI compresa
   if (k.kind === 'unknown') return { ...k, cs: srcCs ? { ...srcCs } : null, vui: null, tone: null, mat2020: false, hdrBoxes: false, tag: '', desc: '' };
   const cs = { primaries: src.primaries, transfer: src.transfer, matrix: src.matrix, fullRange: !!src.fullRange };
-  return { ...k, cs, vui: vuiOf(cs), tone: null, mat2020: false, hdrBoxes: k.kind === 'pq', tag: k.kind === 'hlg' ? '' : k.kind === 'pq' ? '_PQ' : k.p3 ? '_SDR10_P3' : '_SDR10', desc: k.kind === 'hlg' ? 'HDR HLG 10 bit' : k.kind === 'pq' ? 'HDR PQ 10 bit' : `SDR${k.p3 ? ' Display P3' : ''} 10 bit` };
+  return { ...k, cs, vui: vuiOf(cs), tone: null, mat2020: false, hdrBoxes: k.kind === 'pq', bits: k.kind === 'sdr' ? bits : 10,
+    tag: k.kind === 'hlg' ? '' : k.kind === 'pq' ? '_PQ' : `_SDR${bits === 10 ? '10' : ''}${k.p3 ? '_P3' : ''}`, desc: k.kind === 'hlg' ? 'HDR HLG 10 bit' : k.kind === 'pq' ? 'HDR PQ 10 bit' : `SDR ${k.p3 ? 'Display P3' : 'BT.709'} ${bits} bit` };
 }
 
 /** Riga di log dei metadati HDR10 del contenitore (mdcv/clli, box completi): luminanza del mastering e MaxCLL/MaxFALL. */
