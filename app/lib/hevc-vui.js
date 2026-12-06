@@ -304,3 +304,68 @@ export function stripParameterSets(sample, nalLengthSize = 4) {
   for (const k of keep) { out.set(k, p); p += k.length; }
   return out;
 }
+
+// ---- Livello HEVC (v0.42.2) ----
+// H.265 tabella A.8, tier Main: [general_level_idc, MaxLumaPs, MaxLumaSr]. Il livello dichiarato deve coprire dimensioni e campioni/s:
+// VideoToolbox/Safari scriveva L123 (4.1, MaxLumaPs 2 228 224) anche per 1320×2868@60 e 4K → Foto/AVPlayer a scatti o file rifiutato.
+export const HEVC_LEVELS = [[30, 36864, 552960], [60, 122880, 3686400], [63, 245760, 7372800], [90, 552960, 16588800], [93, 983040, 33177600],
+  [120, 2228224, 66846720], [123, 2228224, 133693440], [150, 8912896, 267386880], [153, 8912896, 534773760], [156, 8912896, 1069547520],
+  [180, 35651584, 1069547520], [183, 35651584, 2139095040], [186, 35651584, 4278190080]];
+/** general_level_idc minimo per w×h a fps (dimensioni codificate arrotondate a 8, MinCb). */
+export function hevcLevel(w, h, fps = 30) {
+  const cw = Math.ceil(w / 8) * 8, ch = Math.ceil(h / 8) * 8, ps = cw * ch, sr = ps * (fps > 0 ? fps : 30);
+  for (const [idc, mps, msr] of HEVC_LEVELS) if (ps <= mps && Math.max(cw, ch) <= Math.sqrt(8 * mps) && sr <= msr) return idc;
+  return 186;
+}
+/** Codec string HEVC: 10 bit Main10 (hvc1.2.4…), 8 bit Main (hvc1.1.6…), livello da hevcLevel. */
+export const hevcCodec = (bits, w, h, fps) => `hvc1.${bits > 8 ? '2.4' : '1.6'}.L${hevcLevel(w, h, fps)}.B0`;
+
+// general_level_idc nell'RBSP: SPS byte 12 (8 bit di intestazione, 8 di profilo, 80 di flag), VPS byte 15 (32 bit di intestazione in più).
+const LEVEL_BYTE = { 32: 15, 33: 12 };
+function nalLevel(nal) { const t = (nal[0] >> 1) & 0x3f; return t in LEVEL_BYTE ? unescapeRbsp(nal.subarray(2))[LEVEL_BYTE[t]] : null; }
+function setNalLevel(nal, idc) {
+  const t = (nal[0] >> 1) & 0x3f, rbsp = unescapeRbsp(nal.subarray(2));
+  rbsp[LEVEL_BYTE[t]] = idc;
+  const esc = escapeRbsp(rbsp), out = new Uint8Array(2 + esc.length);
+  out.set(nal.subarray(0, 2)); out.set(esc, 2);
+  return out;
+}
+/** Livelli dichiarati: { hvcC: byte 12, sps, vps } (null se assenti). */
+export function hvcCLevels(hvcC) {
+  const r = { hvcC: hvcC[12], sps: null, vps: null };
+  walkHvcC(hvcC, (type, nal) => { if (type === 33 && r.sps == null) r.sps = nalLevel(nal); if (type === 32 && r.vps == null) r.vps = nalLevel(nal); return nal; });
+  return r;
+}
+function walkHvcC(hvcC, fn) {
+  if (hvcC[0] !== 1 || hvcC.length < 23) throw new Error('invalid hvcC');
+  const dv = new DataView(hvcC.buffer, hvcC.byteOffset, hvcC.byteLength);
+  const parts = [Uint8Array.from(hvcC.subarray(0, 23))];
+  let off = 23;
+  for (let a = 0; a < hvcC[22]; a++) {
+    const type = hvcC[off] & 0x3f, count = dv.getUint16(off + 1);
+    parts.push(hvcC.subarray(off, off + 3)); off += 3;
+    for (let n = 0; n < count; n++) {
+      const len = dv.getUint16(off), nal = fn(type, hvcC.subarray(off + 2, off + 2 + len));
+      off += 2 + len;
+      parts.push(Uint8Array.of(nal.length >> 8, nal.length & 255), nal);
+    }
+  }
+  if (off < hvcC.length) parts.push(hvcC.subarray(off));
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let p = 0;
+  for (const part of parts) { out.set(part, p); p += part.length; }
+  return out;
+}
+/**
+ * Alza general_level_idc a `need` dove è più basso: hvcC (byte 12, stessa lunghezza), SPS e VPS dentro l'hvcC (RBSP riscritto con
+ * emulation prevention) e la codec string. Mai abbassa. → { codec, hvcC, from, to, changed }.
+ */
+export function fixHevcLevel(codec, hvcC, need) {
+  const lv = hvcCLevels(hvcC), cl = /\.[LH](\d+)/.exec(codec || '')?.[1];
+  const from = Math.min(...[lv.hvcC, lv.sps, lv.vps, cl == null ? null : +cl].filter((x) => x != null));
+  if (from >= need) return { codec, hvcC, from, to: from, changed: false };
+  const out = walkHvcC(hvcC, (type, nal) => (type in LEVEL_BYTE && nalLevel(nal) < need ? setNalLevel(nal, need) : nal));
+  if (out[12] < need) out[12] = need;
+  const c = cl != null && +cl < need ? codec.replace(/\.([LH])\d+/, `.$1${need}`) : codec;
+  return { codec: c, hvcC: out, from, to: need, changed: true };
+}

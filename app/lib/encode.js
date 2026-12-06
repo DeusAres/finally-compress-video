@@ -5,8 +5,12 @@
 
 // framerate: frame rate MEDIO reale della sorgente (frame/durata dal demux, 2 decimali; per VFR la media), non più 60 fisso.
 // width/height: dimensioni CONFIGURATE; se i frame passati sono più grandi («Riduci a 1080p») deve scalarli l'encoder (WebCodecs).
+// codec (v0.42.2): se assente, Main10 col livello adeguato a width×height×framerate (hevcLevel, prima L123 fisso anche per 4K).
 // codec/extra (v0.38, modalità SDR): codec 8 bit (hvc1.1.6…, o avc1 in Chromium solo per prova) e campi in più (es. avc: {format:'avc'}).
-export function createHevcEncoder({ width, height, bitrate, framerate = 60, onChunk, onError, log, codec = 'hvc1.2.4.L123.B0', extra = null }) {
+import { hevcCodec } from './hevc-vui.js?v=0.42.2';
+
+export function createHevcEncoder({ width, height, bitrate, framerate = 60, onChunk, onError, log, codec = null, extra = null }) {
+  codec ||= hevcCodec(10, width, height, framerate);
   let decoderConfig = null;
   const enc = new VideoEncoder({
     output: (chunk, meta) => {

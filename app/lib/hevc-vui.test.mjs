@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { patchHvcC, parseSps, stripParameterSets } from './hevc-vui.js';
+import { patchHvcC, parseSps, stripParameterSets, hevcLevel, hevcCodec, fixHevcLevel, hvcCLevels } from './hevc-vui.js';
 
 const SAFARI_HVCC = '010220000000b0000000000078f000fcfdfafa00000f04a00001001840010c01ffff022000000300b00000030000030078170240a100010023420101022000000300b00000030000030078a00220801e072ed8817924591572e5cba2a2000100074401c0764c14c9a70001000d4e019408002fe9a03d13404280';
 const hex = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
@@ -162,4 +162,43 @@ assert.deepEqual(stripParameterSets(mk(slice, nal(34, 2)), 4), slice);
 const n2 = (type, n) => Uint8Array.from([0, 2 + n, type << 1, 1, ...Array(n).fill(7)]);
 assert.deepEqual(stripParameterSets(mk(n2(33, 3), n2(1, 4)), 2), n2(1, 4));
 console.log('ok 4 stripParameterSets');
+// ---- 5. livello HEVC (v0.42.2) ----
+for (const [w, h, f, idc] of [[1920, 1080, 30, 120], [1920, 1080, 60, 123], [1320, 2868, 60, 150], [1320, 2868, 59.94, 150], [3840, 2160, 24, 150], [3840, 2160, 60, 153], [2160, 3840, 30, 150], [2160, 3840, 60, 153]])
+  assert.equal(hevcLevel(w, h, f), idc, `${w}×${h}@${f}`);
+assert.equal(hevcCodec(10, 1320, 2868, 60), 'hvc1.2.4.L150.B0'); assert.equal(hevcCodec(8, 3840, 2160, 60), 'hvc1.1.6.L153.B0');
+{ // già sufficiente: invariato
+  const h = hex(SAFARI_HVCC), r = fixHevcLevel('hvc1.2.4.L120.B0', h, 120);
+  assert.equal(r.changed, false); assert.equal(r.hvcC, h); assert.equal(r.codec, 'hvc1.2.4.L120.B0');
+  const up = fixHevcLevel('hvc1.2.4.L120.B0', h, 153);
+  assert.deepEqual(hvcCLevels(up.hvcC), { hvcC: 153, sps: 153, vps: 153 }); assert.equal(up.codec, 'hvc1.2.4.L153.B0'); assert.equal(up.from, 120);
+  assert.equal(parseSps(readHvcC(up.hvcC).arrays[33][0]).ptl.levelIdc, 153);
+  assert.deepEqual(readHvcC(patchHvcC(up.hvcC, {})).arrays[33].map((n) => parseSps(n).ptl.levelIdc), [153]); // la VUI si applica dopo
+}
+{ // hvcC reale di samples/IMG_2147.mov → livello alzato, ffprobe legge il livello nuovo e i frame decodificano
+  const mov = join(import.meta.dirname, '..', '..', 'samples', 'IMG_2147.mov');
+  if (!existsSync(mov) || spawnSync('ffprobe', ['-version']).status !== 0) console.log('skip 5b: manca samples/IMG_2147.mov o ffprobe');
+  else {
+    const b = readFileSync(mov), i = b.indexOf('hvcC'), size = b.readUInt32BE(i - 4), h = new Uint8Array(b.subarray(i + 4, i - 4 + size));
+    const lv0 = hvcCLevels(h), need = 186; assert.ok(lv0.sps < need);
+    const r = fixHevcLevel(hevcCodec(10, 1, 1, 30), h, need), q = readHvcC(r.hvcC);
+    assert.equal(r.changed, true); assert.equal(r.to, need); assert.equal(r.hvcC[12], need);
+    const s0 = parseSps(readHvcC(h).arrays[33][0]), s1 = parseSps(q.arrays[33][0]);
+    assert.equal(s1.ptl.levelIdc, need); assert.equal(s1.width, s0.width); assert.equal(s1.bitDepthLuma, s0.bitDepthLuma); assert.equal(s1.vuiFlagPos, s0.vuiFlagPos);
+    const dir = mkdtempSync(join(tmpdir(), 'lvl-')), raw = join(dir, 'in.hevc');
+    const ex = spawnSync('ffmpeg', ['-v', 'error', '-i', mov, '-map', '0:v:0', '-c', 'copy', '-bsf:v', 'hevc_mp4toannexb', '-frames:v', '10', '-f', 'hevc', raw]);
+    assert.equal(ex.status, 0, String(ex.stderr));
+    const a = readFileSync(raw), nals = []; let st = -1;
+    for (let k = 0; k + 3 <= a.length; k++) if (a[k] === 0 && a[k + 1] === 0 && a[k + 2] === 1) { if (st >= 0) nals.push(a.subarray(st, k - (a[k - 1] === 0 ? 1 : 0))); st = k + 3; k += 2; }
+    nals.push(a.subarray(st));
+    const body = nals.filter((n) => { const t = (n[0] >> 1) & 63; return t < 32 || t > 34; });
+    const file = join(dir, 'out.hevc');
+    writeFileSync(file, annexB([q.arrays[32][0], q.arrays[33][0], q.arrays[34][0], ...body]));
+    const pr = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=level,width,height', '-of', 'default=nw=1', file], { encoding: 'utf8' });
+    assert.equal(pr.status, 0, pr.stderr); assert.ok(pr.stdout.includes(`level=${need}`), pr.stdout);
+    const dec = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-f', 'null', '-'], { encoding: 'utf8' });
+    assert.equal(dec.status, 0, dec.stderr);
+    console.log(`ok 5b IMG_2147 hvcC: livello ${lv0.hvcC}/${lv0.sps} → ${need}, ffprobe ${pr.stdout.trim().replace(/\n/g, ' ')}, decodifica ok`);
+  }
+}
+console.log('ok 5 hevcLevel / fixHevcLevel');
 console.log('ALL TESTS PASSED');

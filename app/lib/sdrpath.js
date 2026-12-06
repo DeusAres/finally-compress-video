@@ -4,8 +4,9 @@
 // frame del decoder FUORI ORDINE (135/271) → riordino per pts sorgente prima dell'encoder (causa degli scatti); compute + mapAsync con
 // 4 frame in volo: 250 fps, gpu 1.8 ms, collo di bottiglia l'encoder. A 8 bit la scalatura su GPU è lecita (in HDR no: research/14).
 // Interfaccia come parallelFrames (frames.js): async iterable di VideoFrame per un intervallo di frame [{ts, dur}] in µs, in ordine.
-import { interruptError } from './frames.js?v=0.42.1';
-import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.42.1';
+import { interruptError } from './frames.js?v=0.42.2';
+import { hevcCodec } from './hevc-vui.js?v=0.42.2';
+import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.42.2';
 export { CS709, CSHLG };
 
 // pqWhiteNits (v0.39.4): bianco di riferimento PQ = 100 % SDR. 100 nit come la convenzione EDR di Apple (PQ 100 nit = bianco SDR) e come
@@ -44,10 +45,10 @@ export const sdrWindow = (fps) => Math.max(SDR.minWin, Math.round((fps > 0 ? fps
 export const scaleTaps = (sw, sh, dw, dh) => (sw === dw && sh === dh ? 0 : Math.max(1, Math.ceil(Math.max(sw / dw, sh / dh) - 1e-9))); // 0 = nessuna scalatura
 /** Stride NV12 (byte per riga di Y e di UV): larghezza arrotondata a 4. */
 export const nv12Stride = (w) => Math.ceil(w / 4) * 4;
-/** Codec 8 bit: HEVC Main (livello 5.1 oltre 2.5 Mpx) o, se il browser non codifica HEVC (Chromium), H.264 solo per prova. */
-export const sdrCodec = (kind, w, h) => (kind === 'avc' ? 'avc1.640033' : `hvc1.1.6.L${w * h > 2.5e6 ? 153 : 123}.B0`);
+/** Codec 8 bit: HEVC Main (livello da hevcLevel: dimensioni e fps, v0.42.2) o, se il browser non codifica HEVC (Chromium), H.264 solo per prova. */
+export const sdrCodec = (kind, w, h, fps = 30) => (kind === 'avc' ? 'avc1.640033' : hevcCodec(8, w, h, fps));
 export async function pickSdrCodec(w, h, framerate = 30) {
-  try { if ((await VideoEncoder.isConfigSupported({ codec: sdrCodec('hevc', w, h), width: w, height: h, bitrate: 8e6, framerate })).supported) return { kind: 'hevc', codec: sdrCodec('hevc', w, h) }; } catch {}
+  try { if ((await VideoEncoder.isConfigSupported({ codec: sdrCodec('hevc', w, h, framerate), width: w, height: h, bitrate: 8e6, framerate })).supported) return { kind: 'hevc', codec: sdrCodec('hevc', w, h, framerate) }; } catch {}
   return { kind: 'avc', codec: sdrCodec('avc', w, h), extra: { avc: { format: 'avc' } } };
 }
 

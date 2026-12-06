@@ -6,9 +6,9 @@
 // rgba16float display-p3 con toneMapping 'extended' e bianco di riferimento 203 nit = 1.0. Schermo non HDR: tone mapping SDR dell'app
 // (LUT Apple / EETF), come i file SDR. Stesso percorso per i due lati. Nessun audio.
 // Risorse: device WebGPU proprio (distrutto alla chiusura), VideoFrame contati (st.live), decoder chiusi, Input Mediabunny rilasciati.
-import { packetChunks, srcStartOrder, WGSL_TM, sdrTm, loadLutData, LUT, SDR } from './sdrpath.js?v=0.42.1';
-import { classifyColor, colorPlan } from './colorinfo.js?v=0.42.1';
-import { CMP, createFrameQueue, seekReady, pickPair, createClock, createPtsReorder, createSeeker, bell } from './cmpsched.js?v=0.42.1';
+import { packetChunks, srcStartOrder, WGSL_TM, sdrTm, loadLutData, LUT, SDR } from './sdrpath.js?v=0.42.2';
+import { classifyColor, colorPlan } from './colorinfo.js?v=0.42.2';
+import { CMP, createFrameQueue, seekReady, pickPair, createClock, createPtsReorder, createSeeker, bell } from './cmpsched.js?v=0.42.2';
 
 const errStr = (e) => `${e?.name || 'Error'}: ${e?.message || e}`;
 // lineare → Display P3 (righe)

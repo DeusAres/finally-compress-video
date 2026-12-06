@@ -28,7 +28,7 @@ const { estimateTimeS, speedKey } = await import('../ui/estimate.js');
   assert.equal(sdrWindow(60), 30); assert.equal(sdrWindow(120), 60); assert.equal(sdrWindow(0), 30);
   assert.equal(scaleTaps(1920, 1080, 1920, 1080), 0); assert.equal(scaleTaps(3840, 2160, 1920, 1080), 2); assert.equal(scaleTaps(1920, 1080, 1280, 720), 2); assert.equal(scaleTaps(3840, 2160, 960, 540), 4);
   assert.equal(nv12Stride(854), 856); assert.equal(nv12Stride(1920), 1920);
-  assert.equal(sdrCodec('hevc', 1920, 1080), 'hvc1.1.6.L123.B0'); assert.equal(sdrCodec('hevc', 3840, 2160), 'hvc1.1.6.L153.B0'); assert.equal(sdrCodec('avc', 1, 1), 'avc1.640033');
+  assert.equal(sdrCodec('hevc', 1920, 1080), 'hvc1.1.6.L120.B0'); assert.equal(sdrCodec('hevc', 1920, 1080, 60), 'hvc1.1.6.L123.B0'); assert.equal(sdrCodec('hevc', 3840, 2160, 60), 'hvc1.1.6.L153.B0'); assert.equal(sdrCodec('hevc', 1320, 2868, 60), 'hvc1.1.6.L150.B0'); assert.equal(sdrCodec('avc', 1, 1), 'avc1.640033');
   assert.ok(_wgsl.WGSL.includes('texture_external') && _wgsl.WGSL_COPY.includes('texture_2d<f32>') && _wgsl.WGSL_COPY.includes('textureSampleLevel') && !_wgsl.WGSL_COPY.includes('texture_external'));
   console.log('ok 3 timestamp, finestra, shader, codec');
 }
