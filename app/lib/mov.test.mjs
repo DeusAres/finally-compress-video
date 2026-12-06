@@ -21,6 +21,7 @@ import { rewriteMoov, finishMoov, sourceFtypPatch } from './mp4-post.js';
 import { listTracks } from './apac.js';
 import { readPassthrough, selectPassthrough, planPassthroughMdat, copyPassthroughData, addPassthroughTracks, readTref, describeAdded } from './passthrough.js';
 import { compareTable } from '../../tools/lab/box-compare.mjs';
+import { validateMovFile } from './mp4-validate.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PRIVATE = process.env.APAC_PRIVATE || '/root/.claude/uploads/41829d04-493e-5956-8e38-1bd70ab69d5c/5a829807-IMG_2790.mov';
@@ -142,6 +143,7 @@ for (const src of SOURCES) {
     const aacI = O.findIndex((x) => x.codec_name === 'aac');
     const dec = run('ffmpeg', ['-v', 'error', '-i', out, '-map', '0:v:0', '-map', `0:${aacI}`, '-f', 'null', '-']);
     assert.equal(dec.err.trim(), '', name + ': errori di decodifica:\n' + dec.err);
+    { const ob = readFileSync(out), vr = await validateMovFile({ size: ob.length, read: (o, l) => ob.subarray(o, o + l) }); assert.ok(vr.ok, name + ': validatore strutturale: ' + vr.errors.join(' · ')); } // v0.42.3
     const dOut = +fmt.duration, dSrc = +probe(src, ['-show_entries', 'format=duration']).format.duration;
     assert.ok(Math.abs(dOut - dSrc) < 0.1, `${name}: durata ${dOut} vs ${dSrc}`);
     console.log(`ok ${name}: ${fmt.format_name} brand ${fmt.tags.major_brand.trim()} · ${r.added.map(describeAdded).join(' · ')} · ${changes.join('; ') || 'nessun allineamento QuickTime'}`);

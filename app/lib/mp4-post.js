@@ -1,6 +1,6 @@
 // Post-processing of the MP4 produced by Mediabunny (fastStart:false => moov AFTER mdat, so growing/shrinking
 // boxes inside moov never moves mdat and chunk offsets (stco/co64) stay valid).
-import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.42.2';
+import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.42.3';
 
 const fourccBytes = (s) => [s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)];
 function concat(parts) {
@@ -370,7 +370,7 @@ export function alignToQuickTime(srcMoov, outMoov, { audioCopied = false } = {})
           else if (['amve', 'pasp', 'fiel'].includes(x.type)) res.push({ type: x.type, bytes: boxBytes(sbuf, x) });
         }
         for (const [t, k] of have) if (t !== 'btrt') res.push(k);
-        return res;
+        return appleEntryOrder(res);
       });
     };
     const fixStsd = (x) => {
@@ -420,6 +420,24 @@ export function alignToQuickTime(srcMoov, outMoov, { audioCopied = false } = {})
     changes.push(kind === 'video' ? 'video: tkhd flags, tapt, hdlr mhlr/dhlr, dinf alis, hvc1 (nome «HEVC», ordine hvcC/dvvC/colr/amve)' : `AAC: hdlr mhlr/dhlr, dinf alis${sExtra.length ? ', ' + sExtra.map((x) => x.type).join('/') : ''}, stsd ${audioCopied ? 'della sorgente' : 'della sorgente con esds nuovo'}`);
   }
   return { moov, changes };
+}
+
+/**
+ * v0.42.3: vincoli d'ordine dei figli di hvc1 come nei file Apple (hvcC, dvcC/dvvC, colr, …, mdcv, clli): l'ordine della sorgente
+ * vale solo per i box che la sorgente ha; un colr che la sorgente non ha (o ha dopo mdcv/clli) finiva in coda, DOPO mdcv/clli.
+ * colr va subito dopo hvcC/dvcC/dvvC; mdcv prima di clli. Il resto resta com'è.
+ */
+export function appleEntryOrder(kids) {
+  const res = kids.slice(), at = (t) => res.findIndex((k) => k.type === t);
+  const ci = at('colr'), hdr = ['mdcv', 'clli'].map(at).filter((i) => i >= 0);
+  if (ci >= 0 && hdr.some((i) => i < ci)) {
+    const [colr] = res.splice(ci, 1);
+    let p = 0; res.forEach((k, i) => { if (['hvcC', 'dvcC', 'dvvC', 'lhvC'].includes(k.type)) p = i + 1; });
+    res.splice(p, 0, colr);
+  }
+  const mi = at('mdcv'), li = at('clli');
+  if (mi > li && li >= 0) { const [m] = res.splice(mi, 1); res.splice(li, 0, m); }
+  return res;
 }
 
 /** srcStsd (mp4a v1 with wave{frma, mp4a, esds, ...}) with its esds replaced by the first esds found in outStsd; null if not applicable. */

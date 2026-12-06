@@ -1,8 +1,8 @@
 <!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="color-scheme" content="light dark">
-<title>Compressore HDR v0.42.2</title>
+<title>Compressore HDR v0.42.3</title>
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="theme-color" content="#f3ecdc"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Finally Compress">
-<link rel="stylesheet" href="app/ui/theme.css?v=0.42.2"><link rel="stylesheet" href="app/ui/ui.css?v=0.42.2">
+<link rel="stylesheet" href="app/ui/theme.css?v=0.42.3"><link rel="stylesheet" href="app/ui/ui.css?v=0.42.3">
 <style>
 html,body{touch-action:manipulation}
 body{margin:0;background:var(--bg)}
@@ -15,37 +15,38 @@ body{margin:0;background:var(--bg)}
 </style></head><body>
 <main id="app-wrap"><button id="update" type="button" hidden></button><div id="notice" role="status" aria-live="polite" hidden></div><div id="app"></div></main>
 <script type="module">
-import { openVideoElement, seekFrames, parallelFrames, newStats, releaseVideoElement, warmPlayers, isSeekTimeout, isUnverified, REJOIN_AFTER } from './app/lib/frames.js?v=0.42.2';
-import { installMediaDiag, mediaDiagLine } from './app/lib/mediadiag.js?v=0.42.2';
-import { estimateOutBytes, estimateTimeS, estimateLikelyMB } from './app/ui/estimate.js?v=0.42.2';
-import { createHevcEncoder } from './app/lib/encode.js?v=0.42.2';
-import { downscaleDims, avgFramerate, verifyDownscale, dsError, sdrDsError, sdrRes, resDims, resBitrateFactor } from './app/lib/downscale.js?v=0.42.2';
-import { openSdrSource, pickSdrCodec, sdrWindow, SDR } from './app/lib/sdrpath.js?v=0.42.2';
-import { colorPlan, estOffset, describeHdrBoxes, pqPeakNits } from './app/lib/colorinfo.js?v=0.42.2';
-import { realBitrate, createSegmentRate, BR_WINDOW, BR_MIN_FRAMES } from './app/lib/brctl.js?v=0.42.2';
-import { patchHvcC, stripParameterSets, hevcLevel, fixHevcLevel } from './app/lib/hevc-vui.js?v=0.42.2';
-import { extractNals, appendNals, extractDoviConfigBox, locateMoov } from './app/lib/dovi.js?v=0.42.2';
-import { finishMoov, rewriteMoov, sourceFtypPatch, videoEntryBoxes } from './app/lib/mp4-post.js?v=0.42.2';
-import { readPassthrough, selectPassthrough, planPassthroughMdat, copyPassthroughData, addPassthroughTracks, describeAdded } from './app/lib/passthrough.js?v=0.42.2';
-import { detectEcho, estimateGain, createEchoRemover, estimateEchoFilter, createEchoRemoverV2, createEchoRemoverV3, removeEchoV4 } from './app/lib/echo.js?v=0.42.2';
-import { cleanOpfs, opfsSupported, opfsSpace, openOpfsStore } from './app/lib/opfs.js?v=0.42.2';
-import { peekJob, discardJob, openJob, planSegments, autoKeyEvery, segEnd, fileKey, sameFile, sameVideoSettings, bytesEqual, JOB_VERSION } from './app/lib/jobstore.js?v=0.42.2';
-import { startKeepAlive } from './app/lib/keepalive.js?v=0.42.2';
-import { unlock as chimeUnlock, askNotify, done as chimeDone, fail as chimeFail } from './app/lib/chime.js?v=0.42.2';
-import { createPip, pipSupported, pipClip } from './app/lib/pip.js?v=0.42.2';
-import { createTrialPipe, pipeDecision, pipeLine, PIPE } from './app/lib/trialpipe.js?v=0.42.2';
-import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE, centerWindow, hevcCodecFromHvcC } from './app/lib/scenesearch.js?v=0.42.2';
-import { sceneFloor, warn4k } from './app/lib/ratecontrol.js?v=0.42.2';
-import { inspectMovie, judgeOrigin } from './app/lib/origin.js?v=0.42.2';
-import { newQueue, addItems, removeItem, retryItem, nextItem, matchFiles, restoreQueue, uniqueOutName, readyToSave, keepNames as queueKeep, itemLabel, queueStats, summaryLines, findItem, fmtPct, ST } from './app/lib/queue.js?v=0.42.2';
-import { loadQueue, saveQueue } from './app/lib/queuestore.js?v=0.42.2';
-import { ledger, STATE, scanAll, freeSpace, clearAll, removeItem as storageRemove, lossLines, groupItems, fmtBytes } from './app/lib/storage.js?v=0.42.2';
-import { mountUI } from './app/ui/ui.js?v=0.42.2';
-import { openCompare } from './app/ui/compare.js?v=0.42.2';
-import { bus, emit } from './app/ui/bus.js?v=0.42.2';
-import { planCalib, quickEstimate, estRecord, bundleName, fmtCalibMB } from './app/lib/calib.js?v=0.42.2';
-import { createZip } from './app/lib/zip.js?v=0.42.2';
-import { DEFAULT_CALIBRATION, VMAF_CAP } from './app/lib/quality.js?v=0.42.2';
+import { openVideoElement, seekFrames, parallelFrames, newStats, releaseVideoElement, warmPlayers, isSeekTimeout, isUnverified, REJOIN_AFTER } from './app/lib/frames.js?v=0.42.3';
+import { installMediaDiag, mediaDiagLine } from './app/lib/mediadiag.js?v=0.42.3';
+import { estimateOutBytes, estimateTimeS, estimateLikelyMB } from './app/ui/estimate.js?v=0.42.3';
+import { createHevcEncoder } from './app/lib/encode.js?v=0.42.3';
+import { downscaleDims, avgFramerate, verifyDownscale, dsError, sdrDsError, sdrRes, resDims, resBitrateFactor } from './app/lib/downscale.js?v=0.42.3';
+import { openSdrSource, pickSdrCodec, sdrWindow, SDR } from './app/lib/sdrpath.js?v=0.42.3';
+import { colorPlan, estOffset, describeHdrBoxes, pqPeakNits } from './app/lib/colorinfo.js?v=0.42.3';
+import { realBitrate, createSegmentRate, BR_WINDOW, BR_MIN_FRAMES } from './app/lib/brctl.js?v=0.42.3';
+import { patchHvcC, stripParameterSets, hevcLevel, fixHevcLevel } from './app/lib/hevc-vui.js?v=0.42.3';
+import { extractNals, appendNals, extractDoviConfigBox, locateMoov } from './app/lib/dovi.js?v=0.42.3';
+import { finishMoov, rewriteMoov, sourceFtypPatch, videoEntryBoxes } from './app/lib/mp4-post.js?v=0.42.3';
+import { validateMovFile } from './app/lib/mp4-validate.js?v=0.42.3';
+import { readPassthrough, selectPassthrough, planPassthroughMdat, copyPassthroughData, addPassthroughTracks, describeAdded } from './app/lib/passthrough.js?v=0.42.3';
+import { detectEcho, estimateGain, createEchoRemover, estimateEchoFilter, createEchoRemoverV2, createEchoRemoverV3, removeEchoV4 } from './app/lib/echo.js?v=0.42.3';
+import { cleanOpfs, opfsSupported, opfsSpace, openOpfsStore } from './app/lib/opfs.js?v=0.42.3';
+import { peekJob, discardJob, openJob, planSegments, autoKeyEvery, segEnd, fileKey, sameFile, sameVideoSettings, bytesEqual, JOB_VERSION } from './app/lib/jobstore.js?v=0.42.3';
+import { startKeepAlive } from './app/lib/keepalive.js?v=0.42.3';
+import { unlock as chimeUnlock, askNotify, done as chimeDone, fail as chimeFail } from './app/lib/chime.js?v=0.42.3';
+import { createPip, pipSupported, pipClip } from './app/lib/pip.js?v=0.42.3';
+import { createTrialPipe, pipeDecision, pipeLine, PIPE } from './app/lib/trialpipe.js?v=0.42.3';
+import { planSceneSegments, createTrialDeps, runSceneSearch, sceneLine, sceneSummary, lumaTestLine, segmentCaps, worthRecompress, worthAfterTrials, sourceBitrate, SCENE, centerWindow, hevcCodecFromHvcC } from './app/lib/scenesearch.js?v=0.42.3';
+import { sceneFloor, warn4k } from './app/lib/ratecontrol.js?v=0.42.3';
+import { inspectMovie, judgeOrigin } from './app/lib/origin.js?v=0.42.3';
+import { newQueue, addItems, removeItem, retryItem, nextItem, matchFiles, restoreQueue, uniqueOutName, readyToSave, keepNames as queueKeep, itemLabel, queueStats, summaryLines, findItem, fmtPct, ST } from './app/lib/queue.js?v=0.42.3';
+import { loadQueue, saveQueue } from './app/lib/queuestore.js?v=0.42.3';
+import { ledger, STATE, scanAll, freeSpace, clearAll, removeItem as storageRemove, lossLines, groupItems, fmtBytes } from './app/lib/storage.js?v=0.42.3';
+import { mountUI } from './app/ui/ui.js?v=0.42.3';
+import { openCompare } from './app/ui/compare.js?v=0.42.3';
+import { bus, emit } from './app/ui/bus.js?v=0.42.3';
+import { planCalib, quickEstimate, estRecord, bundleName, fmtCalibMB } from './app/lib/calib.js?v=0.42.3';
+import { createZip } from './app/lib/zip.js?v=0.42.3';
+import { DEFAULT_CALIBRATION, VMAF_CAP } from './app/lib/quality.js?v=0.42.3';
 import * as MB from './vendor/mediabunny-1.65.1.min.mjs';
 installMediaDiag(); // v0.36.2: conteggio di <video>/<audio> (anche fuori dal DOM) e codec aperti → riga «risorse:» nel log
 const $ = (id) => document.getElementById(id);
@@ -57,8 +58,8 @@ const noticeEl = $('notice');
 const notice = (t, kind = '') => { noticeEl.textContent = t || ''; noticeEl.className = kind; noticeEl.hidden = !t; };
 const VER = document.title.match(/v[\d.]+/)?.[0] || 'v?';
 // Stamped by tools/stamp-version.sh (rewritten on every run): BUILD_ID is the release id (= version.txt), BUILD_LABEL the header label.
-const BUILD_ID = '0.42.2-20261206T133148Z';
-const BUILD_LABEL = 'v0.42.2 · 06/12 14:31';
+const BUILD_ID = '0.42.3-20261206T140740Z';
+const BUILD_LABEL = 'v0.42.3 · 06/12 15:07';
 let pip = null; // Picture-in-Picture (v0.21): <video> muto separato che tiene viva la pagina fuori da Safari
 let ui = null, cfg = { bitrateMbps: 8, keyframeS: 'auto', audioMode: 'copy', bgAudio: false, par2: false, sceneQ: true, downscale: false, apac: true, container: 'mov', mode: 'hdr', res: 'orig' }, NFtot = 0;
 let parTrialOff = false; // v0.34.1: un intoppo durante le prove (più video attivi) non spegne la parallela della codifica finale
@@ -912,8 +913,9 @@ async function runWith(input, { forceFresh = false } = {}) {
   vsrc.close(); await output.finalize(); cur.output = null; await store.flush();
   // moov in coda: lo riscrivo SENZA caricare mdat: leggo solo header + moov dal file OPFS, tronco a prefixLength e appendo il nuovo moov.
   const outSize = await store.size();
-  let qtChanges = [];
+  let qtChanges = [], mbMoov = null; // mbMoov: moov di Mediabunny così com'è (ripiego se il moov rifinito non passa la validazione)
   const { prefixLength, moov } = await rewriteMoov({ size: outSize, read: (o, l) => store.read(o, l) }, (m) => {
+    mbMoov = m.slice();
     const r = finishMoov(srcMoov, m, { dvBox: sdr ? null : dvBox, entryBoxes: CP.hdrBoxes ? srcHdrBoxes : [], quickTime: mov, audioCopied: !echoFix, fallbackMs: file.lastModified, strings: {
       'com.apple.quicktime.displayname': label,
       'com.apple.quicktime.description': `finally-compress-video ${VER} · ${mov ? 'MOV' : 'MP4'} · ${sceneQ ? 'qualità per scena (VMAF stimato ≥ 88), limite' : 'target'} ${bitrate / 1e6} Mbps${sdr ? ` · ${CP.desc}${sdrDs ? ` · ridotto a ${Math.min(sdrDs.width, sdrDs.height)}p` : ''}` : `${CP.desc ? ' · ' + CP.desc : ''}${dsTag ? ' · ridotto a 1080p' : ''}`} · keyframe ${gopSec}s · audio ${aTag}${apacT ? ' + spaziale (apac)' : ''}${ptSel && ptSel.tracks.some((t) => t.entry === 'mebx') ? ' + metadati iPhone' : ''}` } });
@@ -946,7 +948,20 @@ async function runWith(input, { forceFresh = false } = {}) {
       log(`⚠️ tracce iPhone NON copiate: ${e?.message || e}`, 'warn'); moovOut = alignIds(moov); moovPos = prefixLength; await store.truncate(prefixLength);
     }
   }
-  await store.write(moovPos, moovOut); await store.flush(); await store.close();
+  await store.write(moovPos, moovOut); await store.flush();
+  // v0.42.3: validazione strutturale del file finito (box, stsd, hvcC, mdcv/clli, tabelle, chunk dentro mdat, NAL del primo campione).
+  // Incoerenze → ⚠️ e ripiego sul moov di Mediabunny (senza tracce iPhone, metadati, mdcv/clli né allineamento QuickTime); se anche
+  // quello non passa, il file non si propone.
+  { const vsrcF = { size: await store.size(), read: (o, l) => store.read(o, l) }; let vr = await validateMovFile(vsrcF);
+    if (vr.ok) log(`struttura del file verificata ✓ (${vr.info.top.join(' ')}, ${vr.info.tracks.length} tracce)`);
+    else {
+      log(`⚠️ struttura del file NON valida: ${vr.errors.slice(0, 6).join(' · ')}${vr.errors.length > 6 ? ` · (+${vr.errors.length - 6})` : ''}`, 'warn');
+      await store.truncate(prefixLength); await store.write(prefixLength, mbMoov); await store.flush();
+      vr = await validateMovFile({ size: await store.size(), read: (o, l) => store.read(o, l) });
+      if (!vr.ok) { await store.remove(); store = null; throw new Error(`file in uscita non valido (${vr.errors[0]}): non lo propongo`); }
+      log('⚠️ ripiego: moov di Mediabunny senza rifiniture (niente tracce iPhone, metadati copiati, mdcv/clli né allineamento QuickTime) → struttura valida', 'summary');
+    } }
+  await store.close();
   const f0 = await store.getFile(); outOpfsName = store.name; store = null;
   outFile = f0.type === mime && f0.name === outName ? f0 : new File([f0], outName, { type: mime }); // File su disco (OPFS), nessuna copia in RAM; MIME video/quicktime per MOV (share sheet / download)
   setProg('scrittura', 1, 'completato');
