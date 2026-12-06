@@ -4,9 +4,9 @@
 // frame del decoder FUORI ORDINE (135/271) → riordino per pts sorgente prima dell'encoder (causa degli scatti); compute + mapAsync con
 // 4 frame in volo: 250 fps, gpu 1.8 ms, collo di bottiglia l'encoder. A 8 bit la scalatura su GPU è lecita (in HDR no: research/14).
 // Interfaccia come parallelFrames (frames.js): async iterable di VideoFrame per un intervallo di frame [{ts, dur}] in µs, in ordine.
-import { interruptError } from './frames.js?v=0.42.3';
-import { hevcCodec } from './hevc-vui.js?v=0.42.3';
-import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.42.3';
+import { interruptError } from './frames.js?v=0.42.4';
+import { hevcCodec } from './hevc-vui.js?v=0.42.4';
+import { CS709, CSHLG, classifyColor } from './colorinfo.js?v=0.42.4';
 export { CS709, CSHLG };
 
 // pqWhiteNits (v0.39.4): bianco di riferimento PQ = 100 % SDR. 100 nit come la convenzione EDR di Apple (PQ 100 nit = bianco SDR) e come

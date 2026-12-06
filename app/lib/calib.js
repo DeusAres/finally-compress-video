@@ -2,7 +2,7 @@
 // ricodifica) e gli stessi spezzoni codificati dall'encoder VERO del telefono a più bitrate, più la stima che l'app avrebbe dato
 // su quella finestra (ssimDb → VMAF, offset per tipo). In laboratorio tools/lab/calib_ingest.py calcola il VMAF vero e ritara.
 // Parte pura (Node: app/lib/calib.test.mjs): scelta degli spezzoni entro il budget di dimensione, record della stima, nomi.
-import { pool, estimateVmaf, DEFAULT_CALIBRATION, VMAF_CAP } from './quality.js?v=0.42.3';
+import { pool, estimateVmaf, DEFAULT_CALIBRATION, VMAF_CAP } from './quality.js?v=0.42.4';
 
 export const CALIB = Object.freeze({
   rates: [2e6, 4e6, 8e6, 12e6], // bitrate delle codifiche reali (bit/s)

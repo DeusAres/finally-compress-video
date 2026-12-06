@@ -1,12 +1,12 @@
 // UI pixel art di finally-compress-video. Contratto: app/ui/README.md.
 // mountUI(root, handlers) → { setBusy, setDefaults, getSettings, setSaveMessage, reset } (+ coda v0.36: setQueueMode, setQueue, …)
-import { bus } from './bus.js?v=0.42.3';
-import { sprite, SPRITES } from './sprite.js?v=0.42.3';
-import { makeThumb } from './../lib/thumb.js?v=0.42.3';
-import { createLogStore } from './logstore.js?v=0.42.3';
-import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.42.3';
-import { sceneFloor, warn4k } from './../lib/ratecontrol.js?v=0.42.3';
-import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.42.3';
+import { bus } from './bus.js?v=0.42.4';
+import { sprite, SPRITES } from './sprite.js?v=0.42.4';
+import { makeThumb } from './../lib/thumb.js?v=0.42.4';
+import { createLogStore } from './logstore.js?v=0.42.4';
+import { worthRecompress, SCENE } from './../lib/scenesearch.js?v=0.42.4';
+import { sceneFloor, warn4k } from './../lib/ratecontrol.js?v=0.42.4';
+import { estimateOutBytes, SCENE_TIME_FACTOR, sceneTimeFactor, estimateTimeS, saveSpeed, estimateLikelyMB, learnBitrate } from './estimate.js?v=0.42.4';
 
 const BITRATES = [4, 6, 8, 10, 12, 14];
 const KEYFRAMES = ['auto', 1, 2, 4, 10];
@@ -51,7 +51,7 @@ const PHASES = [
 ];
 const WEIGHT = { analisi: 0.04, video: 0.82, assemblaggio: 0.04, audio: 0.07, scrittura: 0.03 };
 const parN = (s) => (s.par2 ? (s.par3 ? 3 : 2) : 0); // player di estrazione per la stima del tempo (0 = 1 player)
-const DEFAULTS = { mode: 'hdr', bitrateMbps: 8, keyframeS: 'auto', audioMode: 'copy', bgAudio: false, par2: true, par3: false, sceneQ: true, trialPipe: false, apac: true, container: 'mov' }; // trialPipe (v0.40, sperimentale): prove per scena in parallelo alla codifica (solo SDR / HDR 8 bit) // par3 (v0.37, sperimentale): 3 player invece di 2 // container: 'mov' (QuickTime, come gli originali iPhone, v0.34) | 'mp4' // apac: audio spaziale + metadati iPhone (mebx) mantenuti (v0.32/v0.33, solo se la sorgente li ha) // par2 ON da v0.24 (verificato su iPhone, anche con PiP; fallback automatico)
+const DEFAULTS = { mode: 'hdr', bitrateMbps: 8, keyframeS: 'auto', audioMode: 'copy', bgAudio: false, par2: true, par3: false, sceneQ: true, trialPipe: false, apac: true, container: 'auto' }; // trialPipe (v0.40, sperimentale): prove per scena in parallelo alla codifica (solo SDR / HDR 8 bit) // par3 (v0.37, sperimentale): 3 player invece di 2 // container: 'auto' (come la sorgente, v0.42.4) | 'mov' (QuickTime, v0.34) | 'mp4' // apac: audio spaziale + metadati iPhone (mebx) mantenuti (v0.32/v0.33, solo se la sorgente li ha) // par2 ON da v0.24 (verificato su iPhone, anche con PiP; fallback automatico)
 
 const nf1 = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 0 });
@@ -184,8 +184,9 @@ function template(opts) {
       </fieldset>
       <fieldset class="fcv-field">
         <legend class="px-label">Contenitore</legend>
-        <div class="fcv-radios fcv-radios--2">
-          <label class="fcv-radio"><input type="radio" name="fcv-container" value="mov" checked data-desc="File QuickTime .mov come gli originali iPhone: Foto riconosce audio spaziale e metadati."><div><b>MOV</b><i>come iPhone</i></div></label>
+        <div class="fcv-radios fcv-radios--3">
+          <label class="fcv-radio"><input type="radio" name="fcv-container" value="auto" checked data-desc="Stesso formato della sorgente: MP4 → MP4 (registrazioni dello schermo), MOV QuickTime → MOV (fotocamera iPhone)."><div><b>Auto</b><i>come la sorgente</i></div></label>
+          <label class="fcv-radio"><input type="radio" name="fcv-container" value="mov" data-desc="File QuickTime .mov come gli originali iPhone: Foto riconosce audio spaziale e metadati."><div><b>MOV</b><i>come iPhone</i></div></label>
           <label class="fcv-radio"><input type="radio" name="fcv-container" value="mp4" data-desc="File .mp4 (come fino alla v0.33), per programmi che non leggono il MOV."><div><b>MP4</b></div></label>
         </div>
         <p class="fcv-hint" data-ref="contHint"></p>
@@ -516,7 +517,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     const v = (n) => root.querySelector(`input[name="${n}"]:checked`)?.value;
     const sdr = root.querySelector('input[name="fcv-mode"]')?.checked === false, mode = sdr ? 'sdr' : root.querySelector('input[name="fcv-bits"]')?.checked === false ? 'hdr8' : 'hdr', res = mode !== 'hdr' ? resSel() : 'orig'; // settings.mode = 'hdr' | 'hdr8' | 'sdr'; settings.res = 'orig' | 2160 | 1440 | 1080 | 720 | 540 | 480; downscale = alias di res 1080
     return { mode, bitrateMbps: +v('fcv-br') || DEFAULTS.bitrateMbps, keyframeS: v('fcv-kf') === 'auto' ? 'auto' : +v('fcv-kf') || DEFAULTS.keyframeS, audioMode: v('fcv-audio') || DEFAULTS.audioMode, bgAudio: !!v('fcv-bgaudio'), par2: !!v('fcv-par2'), par3: v('fcv-npar') === '3', sceneQ: !!v('fcv-sceneq'), trialPipe: !!v('fcv-trialpipe'), // v0.39: anche in SDR / HDR veloce (prove a 8 bit)
-      res, downscale: res === 1080, apac: !!v('fcv-apac'), container: v('fcv-container') === 'mp4' ? 'mp4' : 'mov' };
+      res, downscale: res === 1080, apac: !!v('fcv-apac'), container: v('fcv-container') === 'mp4' ? 'mp4' : v('fcv-container') === 'mov' ? 'mov' : 'auto' };
   }
   function writeSettings(s) {
     const set = (n, val) => { const i = root.querySelector(`input[name="${n}"][value="${val}"]`); if (i) i.checked = true; };
@@ -544,7 +545,7 @@ export function mountUI(root, handlers = {}, opts = {}) {
     R.hearts.innerHTML = Array.from({ length: 5 }, (_, i) => sprite(SPRITES[i < info.q ? 'heart' : 'heartEmpty'], { scale: 3 })).join('') + `<span class="px-sr">${info.q} su 5</span>`;
     R.kfHint.textContent = KF_INFO[kf] || '';
     if (st.qMode && st.queue) renderQueue();
-    R.advSum.textContent = `${st.settings.mode === 'sdr' ? 'SDR · ' : st.settings.mode === 'hdr8' ? 'HDR 8 bit · ' : ''}${kf === 'auto' ? 'key auto' : kf + 's'} · ${AUDIO_SHORT[am] || am}${st.settings.bgAudio ? ' · test bg' : ''}${st.settings.par2 ? ` · ${st.settings.par3 ? 3 : 2} player` : ''}${st.settings.sceneQ ? ` · qualità per scena${st.settings.trialPipe ? ' (prove in parallelo)' : ''}` : ''}${st.settings.res !== 'orig' ? ` · ${st.settings.res}p` : ''}${st.settings.container === 'mp4' ? ' · MP4' : ' · MOV'}${st.file?.apac ? (st.settings.apac && am === 'copy' ? ' · spaziale' : ' · senza spaziale') : ''}${st.file?.meta && !st.file?.apac ? (st.settings.apac ? ' · metadati iPhone' : ' · senza metadati iPhone') : ''}`;
+    R.advSum.textContent = `${st.settings.mode === 'sdr' ? 'SDR · ' : st.settings.mode === 'hdr8' ? 'HDR 8 bit · ' : ''}${kf === 'auto' ? 'key auto' : kf + 's'} · ${AUDIO_SHORT[am] || am}${st.settings.bgAudio ? ' · test bg' : ''}${st.settings.par2 ? ` · ${st.settings.par3 ? 3 : 2} player` : ''}${st.settings.sceneQ ? ` · qualità per scena${st.settings.trialPipe ? ' (prove in parallelo)' : ''}` : ''}${st.settings.res !== 'orig' ? ` · ${st.settings.res}p` : ''}${st.settings.container === 'mp4' ? ' · MP4' : st.settings.container === 'mov' ? ' · MOV' : ' · contenitore auto'}${st.file?.apac ? (st.settings.apac && am === 'copy' ? ' · spaziale' : ' · senza spaziale') : ''}${st.file?.meta && !st.file?.apac ? (st.settings.apac ? ' · metadati iPhone' : ' · senza metadati iPhone') : ''}`;
     updateEstimate();
   }
   const pixRatio = (s, f) => { const r = resApplies(s.res, f), sh = shortSide(f); if (r === 'orig' || !sh) return 1; const k = r / sh, w = (f.width || 0) * k, h = (f.height || 0) * k; return w && h ? Math.min(1, Math.pow((w * h) / (1920 * 1080), 0.75)) : 1; }; // v0.38: stessa regola dell'encoder (downscale.js resBitrateFactor): bitrate valido per il 1080p, scalato sotto

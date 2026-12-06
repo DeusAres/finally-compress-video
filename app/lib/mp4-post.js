@@ -1,6 +1,6 @@
 // Post-processing of the MP4 produced by Mediabunny (fastStart:false => moov AFTER mdat, so growing/shrinking
 // boxes inside moov never moves mdat and chunk offsets (stco/co64) stay valid).
-import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.42.3';
+import { parseBoxes, childrenOffset, findBox, boxBytes, videoTrak, childBoxes } from './dovi.js?v=0.42.4';
 
 const fourccBytes = (s) => [s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)];
 function concat(parts) {
@@ -460,6 +460,19 @@ function withEsds(srcStsd, outStsd) {
   });
   if (!done) return null;
   return makeBox('stsd', srcStsd.subarray(s.hdr, s.hdr + 8), makeBox('mp4a', eb.subarray(ent.hdr, pre), ...newKids));
+}
+
+/**
+ * Contenitore effettivo (v0.42.4): 'mov' / 'mp4' espliciti restano; 'auto' (o altro) segue l'ftyp della sorgente:
+ * major brand 'qt  ' -> MOV, altrimenti (isom/mp41/mp42/iso*) -> MP4; ftyp assente -> MOV (come il vecchio default).
+ * Ritorna {container, why}.
+ */
+export function resolveContainer(setting, srcHead) {
+  if (setting === 'mov' || setting === 'mp4') return { container: setting, why: 'scelta esplicita' };
+  const b = srcHead && srcHead.length >= 12 ? parseBoxes(srcHead)[0] : null;
+  if (!b || b.type !== 'ftyp') return { container: 'mov', why: 'ftyp sorgente assente' };
+  const brand = String.fromCharCode(...srcHead.subarray(b.start + b.hdr, b.start + b.hdr + 4));
+  return brand === 'qt  ' ? { container: 'mov', why: 'sorgente MOV' } : { container: 'mp4', why: 'sorgente MP4' };
 }
 
 /**
